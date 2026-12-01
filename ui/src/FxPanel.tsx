@@ -10,6 +10,7 @@ import {
   createMemo,
   createSignal,
   For,
+  onCleanup,
   Show,
   type Accessor,
 } from "solid-js";
@@ -20,6 +21,7 @@ import Knob, { knobColor } from "./Knob";
 import PluginControls from "./PluginControls";
 import { PandoraControls, type PandoraSlotData } from "./PandoraControls";
 import { actionForCmd, uiError, type UiError } from "./uiError";
+import { createLivePreview } from "./livePreview";
 
 export interface SelectedFx {
   stripId: string;
@@ -206,6 +208,8 @@ function FxParamKnob(props: {
   disabled: boolean;
   onCommit: (v: number) => void;
   onReset: () => void;
+  onPreview?: (v: number) => void;
+  onWillCommit?: () => void;
 }) {
   const [draft, setDraft] = createSignal<number | null>(null);
   let committed = Number.NaN;
@@ -215,6 +219,7 @@ function FxParamKnob(props: {
     setDraft(null);
     if (!Number.isFinite(v) || v === props.value() || v === committed) return;
     committed = v;
+    props.onWillCommit?.();
     props.onCommit(v);
   };
 
@@ -242,6 +247,7 @@ function FxParamKnob(props: {
       onPreview={(v) => {
         if (draft() === null) committed = Number.NaN;
         setDraft(v);
+        props.onPreview?.(v);
       }}
       onCommit={commit}
       onReset={() => {
@@ -251,7 +257,9 @@ function FxParamKnob(props: {
       }}
       onRangeInput={(e) => {
         if (draft() === null) committed = Number.NaN;
-        setDraft(Number(e.currentTarget.value));
+        const v = Number(e.currentTarget.value);
+        setDraft(v);
+        props.onPreview?.(v);
       }}
       onRangeChange={(e) => commitEl(e.currentTarget)}
       onRangePointerUp={(e) => commitEl(e.currentTarget)}
@@ -374,6 +382,8 @@ export default function FxPanel(props: {
       setError(r.ok ? null : uiError(a, r.error));
     });
   };
+  const livePreview = createLivePreview(props.transport);
+  onCleanup(() => livePreview.cancel());
 
   const stripsWithFx = createMemo(() =>
     strips().filter((s) => s.fx.length > 0),
@@ -603,6 +613,21 @@ export default function FxPanel(props: {
                           fxName={fxName(f())}
                           value={() => f().params[d.name] ?? d.default}
                           disabled={readOnly()}
+                          onPreview={(v) =>
+                            livePreview.send({
+                              cmd: "preview_param",
+                              args: {
+                                target: {
+                                  kind: "effect_param",
+                                  track: s().id,
+                                  effect: f().id,
+                                  param: d.name,
+                                },
+                                value: v,
+                              },
+                            })
+                          }
+                          onWillCommit={() => livePreview.cancel()}
                           onCommit={(v) =>
                             run({
                               cmd: "set_effect_param",
@@ -614,7 +639,8 @@ export default function FxPanel(props: {
                               },
                             })
                           }
-                          onReset={() =>
+                          onReset={() => {
+                            livePreview.cancel();
                             run({
                               cmd: "set_effect_param",
                               args: {
@@ -623,8 +649,8 @@ export default function FxPanel(props: {
                                 param: d.name,
                                 value: d.default,
                               },
-                            })
-                          }
+                            });
+                          }}
                         />
                       )}
                     </For>

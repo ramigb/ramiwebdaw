@@ -116,12 +116,25 @@ describe("mixer view", () => {
       spy.mock.calls.filter(
         ([c]) => (c as { cmd?: string }).cmd === "set_track_volume",
       );
+    const previews = () =>
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "preview_param",
+      );
 
     const fader = getByTestId(`strip-volume-${track}`) as HTMLInputElement;
     fireEvent.input(fader, { target: { value: String(dbToFader(-6)) } });
     fireEvent.input(fader, { target: { value: String(dbToFader(-12)) } });
-    // Preview only — nothing committed mid-gesture.
+    // Preview only — nothing committed mid-gesture, but the engine fast
+    // path hears the first throttled move immediately.
     expect(volumes()).toHaveLength(0);
+    expect(previews().length).toBeGreaterThan(0);
+    expect(previews()[0][0]).toEqual({
+      cmd: "preview_param",
+      args: {
+        target: { kind: "track_volume", track },
+        value: -6,
+      },
+    });
 
     fireEvent.pointerUp(fader);
     expect(volumes()).toHaveLength(1);

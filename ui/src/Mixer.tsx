@@ -39,6 +39,7 @@ import { createPluginList } from "./PluginControls";
 import type { PandoraSlotData } from "./PandoraControls";
 import type { SelectedFx } from "./FxPanel";
 import { actionForCmd, uiError, type UiError } from "./uiError";
+import { createLivePreview } from "./livePreview";
 import {
   flashStatus,
   flashTagAt,
@@ -392,6 +393,10 @@ function CommitSlider(props: {
   disabled?: boolean;
   onCommit: (v: number) => void;
   onReset: () => void;
+  /** Runtime-only engine preview while the slider moves. */
+  onPreview?: (v: number) => void;
+  /** Called immediately before a real release commit so callers can drop queued previews. */
+  onWillCommit?: () => void;
 }) {
   const [draft, setDraft] = createSignal<number | null>(null);
   let committed = Number.NaN;
@@ -408,6 +413,7 @@ function CommitSlider(props: {
       return;
     }
     committed = v;
+    props.onWillCommit?.();
     props.onCommit(v);
   };
 
@@ -426,7 +432,9 @@ function CommitSlider(props: {
         disabled={props.disabled}
         onInput={(e) => {
           if (draft() === null) committed = Number.NaN;
-          setDraft(fromPos(Number(e.currentTarget.value)));
+          const v = fromPos(Number(e.currentTarget.value));
+          setDraft(v);
+          if (Number.isFinite(v)) props.onPreview?.(v);
         }}
         onChange={(e) => commit(e.currentTarget)}
         onPointerUp={(e) => commit(e.currentTarget)}
@@ -477,6 +485,8 @@ export default function Mixer(props: {
   // A history preview makes the view read-only — gestures dispatch
   // nothing (same rule as the playlist/piano views).
   const readOnly = () => props.context()?.previewing != null;
+  const livePreview = createLivePreview(props.transport);
+  onCleanup(() => livePreview.cancel());
 
   // C-190: live peak meters. The app's `playing` accessor (the
   // get_transport mirror) gates the poll: `get_meters` runs ~every
@@ -1078,6 +1088,20 @@ export default function Mixer(props: {
                                 }
                                 title={`Send level to "${r.name}" in dB (−inf, −60 … +6); drag previews, release commits; double-click removes the send.`}
                                 disabled={readOnly()}
+                                onPreview={(v) =>
+                                  livePreview.send({
+                                    cmd: "preview_param",
+                                    args: {
+                                      target: {
+                                        kind: "send",
+                                        track: s.id,
+                                        return_id: r.id,
+                                      },
+                                      value: v,
+                                    },
+                                  })
+                                }
+                                onWillCommit={() => livePreview.cancel()}
                                 onCommit={(v) =>
                                   run({
                                     cmd: "set_send",
@@ -1120,6 +1144,16 @@ export default function Mixer(props: {
                   format={panLabel}
                   title="Stereo pan (−1 left … 1 right); drag previews, release commits; double-click centers."
                   disabled={readOnly()}
+                  onPreview={(v) =>
+                    livePreview.send({
+                      cmd: "preview_param",
+                      args: {
+                        target: { kind: "track_pan", track: s.id },
+                        value: v,
+                      },
+                    })
+                  }
+                  onWillCommit={() => livePreview.cancel()}
                   onCommit={(v) =>
                     run({
                       cmd: "set_track_pan",
@@ -1184,6 +1218,16 @@ export default function Mixer(props: {
                     format={dbLabel}
                     title="Channel volume in dB (−inf, −60 … +6); drag previews, release commits; double-click resets to 0 dB."
                     disabled={readOnly()}
+                    onPreview={(v) =>
+                      livePreview.send({
+                        cmd: "preview_param",
+                        args: {
+                          target: { kind: "track_volume", track: s.id },
+                          value: v,
+                        },
+                      })
+                    }
+                    onWillCommit={() => livePreview.cancel()}
                     onCommit={(v) =>
                       run({
                         cmd: "set_track_volume",

@@ -15,8 +15,8 @@ use std::sync::Arc;
 use rdaw_core::{effect_params, BAR_TICKS, PPQ};
 
 use crate::compile::{
-    balance_gains, fader_gain, send_gain, AutoTarget, EngineProject, Event, FadeCurve, Mixer,
-    SynthPatch, DIRECT_BUS, MIX_CHUNK_FRAMES,
+    balance_gains, fader_gain, send_gain, AutoTarget, EngineProject, Event, FadeCurve, LiveParam,
+    Mixer, SynthPatch, DIRECT_BUS, MIX_CHUNK_FRAMES,
 };
 use crate::fx::{process_fx, FxStates};
 use crate::meters::SharedMeters;
@@ -685,6 +685,97 @@ impl Engine {
         self.set_project_with_scratch(project, scratch, fx, live)
     }
 
+    /// Apply one runtime-only continuous-control value to the live
+    /// strip graph. This is the audio-thread endpoint of `preview_param`:
+    /// it never touches the immutable compiled project, allocates, or
+    /// validates — the control side has already resolved ids to indices.
+    ///
+    /// Strip gain/pan/send values use the existing per-sample
+    /// `prev_*` → target crossfade, so a fast drag cannot zipper. Effect
+    /// and synth params write the same fixed-capacity live copies the
+    /// automation lanes use; sounding synth voices retarget through the
+    /// pool exactly like an automation lane.
+    pub fn apply_live_param(&mut self, param: LiveParam) {
+        match param {
+            LiveParam::StripVolume { bus, value } => {
+                if let Some(strip) = self.live.mixer.buses.get_mut(bus as usize) {
+                    let gain = fader_gain(value);
+                    strip.prev_gain = strip.gain;
+                    strip.gain = gain;
+                }
+            }
+            LiveParam::StripPan { bus, value } => {
+                if let Some(strip) = self.live.mixer.buses.get_mut(bus as usize) {
+                    let (gain_l, gain_r) = balance_gains(value);
+                    strip.prev_gain_l = strip.gain_l;
+                    strip.prev_gain_r = strip.gain_r;
+                    strip.gain_l = gain_l;
+                    strip.gain_r = gain_r;
+                }
+            }
+            LiveParam::Send { bus, send, value } => {
+                if let Some(s) = self
+                    .live
+                    .mixer
+                    .buses
+                    .get_mut(bus as usize)
+                    .and_then(|strip| strip.sends.get_mut(send as usize))
+                {
+                    let gain = send_gain(value);
+                    s.prev_gain = s.gain;
+                    s.gain = gain;
+                }
+            }
+            LiveParam::EffectParam {
+                bus,
+                slot,
+                param,
+                value,
+            } => {
+                if let Some(slot) = self
+                    .live
+                    .mixer
+                    .buses
+                    .get_mut(bus as usize)
+                    .and_then(|strip| strip.fx.get_mut(slot as usize))
+                {
+                    if let Some(desc) = effect_params(slot.kind).get(param as usize) {
+                        if let Some(v) = slot.params.get_mut(desc.id) {
+                            *v = value;
+                        }
+                    }
+                }
+            }
+            LiveParam::SynthParam {
+                patch,
+                field,
+                value,
+            } => {
+                if let Some(p) = self.live.patches.get_mut(patch as usize) {
+                    field.apply(p, value, self.sample_rate);
+                }
+                self.synth
+                    .set_patch_param(patch, field, value, self.sample_rate);
+            }
+        }
+    }
+
+    /// End-of-sub-chunk housekeeping for the live graph's gain ramps. A
+    /// sub-chunk's DSP uses `prev_*` → target as its per-sample ramp;
+    /// once that sub-chunk has mixed, the target is the new current value.
+    /// Snapping the previous fields here keeps repeated live drags short
+    /// (one sub-chunk at most) instead of re-ramping from the stale value.
+    fn settle_live_ramps(&mut self) {
+        for strip in &mut self.live.mixer.buses {
+            strip.prev_gain = strip.gain;
+            strip.prev_gain_l = strip.gain_l;
+            strip.prev_gain_r = strip.gain_r;
+            for send in &mut strip.sends {
+                send.prev_gain = send.gain;
+            }
+        }
+    }
+
     /// [`set_project`](Self::set_project) with caller-supplied mixer
     /// scratch — sized `project.mixer.scratch_len()` — per-slot
     /// FX state ([`FxStates::for_mixer`]) and the project's live
@@ -1244,6 +1335,7 @@ impl Engine {
                 tl1,
                 tap.as_deref_mut(),
             );
+            self.settle_live_ramps();
             done += n;
         }
     }

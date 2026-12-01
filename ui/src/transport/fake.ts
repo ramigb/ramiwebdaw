@@ -355,7 +355,7 @@ const TICKET_PARSE_HINT =
 const FAKE_PEER_ID = "fakehost";
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, duplicate_range, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_input_device, set_audio_config, set_latency_offset, run_latency_calibration, set_display_name, set_mcp_server, export_mix, import_audio, replace_audio, add_library_folder, remove_library_folder, download_model, split_stems, resynthesize_note, resynth_instrument, sculpt_resynth, set_resynth_morph_target, match_synth, cancel_job, hum_to_notes, transcribe_audio, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, edit_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, duplicate_range, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_input_device, set_audio_config, set_latency_offset, run_latency_calibration, set_display_name, set_mcp_server, export_mix, import_audio, replace_audio, add_library_folder, remove_library_folder, download_model, split_stems, resynthesize_note, resynth_instrument, sculpt_resynth, set_resynth_morph_target, match_synth, cancel_job, hum_to_notes, transcribe_audio, beatbox_to_pattern, preview_sample, audition_note, preview_param, add_chat_message, add_taste_note, edit_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, list_library_dir, read_midi_file, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, hear, ml_status, job_status, get_taste, list_peers, get_mcp_server, describe_tool";
 
@@ -8732,6 +8732,148 @@ export class FakeTransport implements Transport {
       }
       // Runtime-only preview commands: they validate like the core but
       // change nothing (changed:false), matching the real preview voice.
+      case "preview_param": {
+        const target = args.target as
+          | {
+              kind?: unknown;
+              track?: unknown;
+              return_id?: unknown;
+              effect?: unknown;
+              param?: unknown;
+            }
+          | undefined;
+        const value = args.value;
+        if (
+          target === undefined ||
+          typeof target.kind !== "string" ||
+          typeof value !== "number" ||
+          !Number.isFinite(value)
+        ) {
+          return err(
+            "invalid_args",
+            `preview_param needs a target object and a finite numeric value. Example: {"target":{"kind":"track_pan","track":"t1"},"value":-0.25}`,
+          );
+        }
+        if (target.kind === "track_volume" || target.kind === "track_pan") {
+          const resolved = this.stripTarget(target.track);
+          if ("error" in resolved) return resolved.error;
+          const isVolume = target.kind === "track_volume";
+          const [min, max] = isVolume
+            ? [STRIP_VOLUME_MIN_DB, STRIP_VOLUME_MAX_DB]
+            : [STRIP_PAN_MIN, STRIP_PAN_MAX];
+          if (value < min || value > max) {
+            return err(
+              "invalid_args",
+              `${isVolume ? "volume_db" : "pan"} must be between ${min} and ${max} (got ${value})`,
+            );
+          }
+          return ok({ track: target.track, value }, false);
+        }
+        if (target.kind === "send") {
+          const track = this.project.tracks.find((t) => t.id === target.track);
+          if (track === undefined) {
+            return err("invalid_args", this.unknownTrackMessage(target.track));
+          }
+          if (!this.project.returns.some((r) => r.id === target.return_id)) {
+            return err(
+              "invalid_args",
+              `unknown return ${JSON.stringify(target.return_id)}. Valid returns: ${this.project.returns.map((r) => r.id).join(", ")}`,
+            );
+          }
+          if (value < SEND_MIN_DB || value > SEND_MAX_DB) {
+            return err(
+              "invalid_args",
+              `level_db must be between ${SEND_MIN_DB} and ${SEND_MAX_DB} dB (got ${value})`,
+            );
+          }
+          return ok(
+            { track: target.track, return_id: target.return_id, level_db: value },
+            false,
+          );
+        }
+        if (target.kind === "effect_param") {
+          const resolved = this.stripTarget(target.track);
+          if ("error" in resolved) return resolved.error;
+          const fx = resolved.strip.fx.find((e) => e.id === target.effect);
+          if (fx === undefined) {
+            return err(
+              "invalid_args",
+              unknownEffectMessage(target.track, resolved.strip, target.effect),
+            );
+          }
+          const d = (EFFECT_PARAMS[fx.kind] ?? []).find(
+            (p) => p.id === target.param,
+          );
+          if (d === undefined) {
+            return err(
+              "invalid_args",
+              `unknown param ${JSON.stringify(target.param)} on a ${fx.kind}`,
+            );
+          }
+          if (
+            value < d.min ||
+            value > d.max ||
+            (d.kind === "int" && value % 1 !== 0)
+          ) {
+            return err(
+              "invalid_args",
+              `${d.id} must be between ${d.min} and ${d.max}${d.kind === "int" ? " as a whole number" : ""} (got ${value})`,
+            );
+          }
+          return ok(
+            { track: target.track, effect: target.effect, param: d.id, value },
+            false,
+          );
+        }
+        if (target.kind === "instrument_param") {
+          const track = this.project.tracks.find((t) => t.id === target.track);
+          if (track === undefined) {
+            return err("invalid_args", this.unknownTrackMessage(target.track));
+          }
+          if (track.kind.type !== "instrument") {
+            return err("invalid_args", this.notInstrumentTrackMessage(track));
+          }
+          const instrument = track.kind.instrument;
+          if (instrument.type === "synth") {
+            const d = SYNTH_PARAMS.find((p) => p.id === target.param);
+            if (d === undefined) {
+              return err(
+                "invalid_args",
+                `unknown synth param ${JSON.stringify(target.param)}. Valid params: ${SYNTH_PARAMS.map((p) => p.id).join(", ")}`,
+              );
+            }
+            if (
+              value < d.min ||
+              value > d.max ||
+              (d.kind === "int" && value % 1 !== 0)
+            ) {
+              return err(
+                "invalid_args",
+                `${d.id} must be between ${d.min} and ${d.max}${d.kind === "int" ? " as a whole number" : ""} (got ${value})`,
+              );
+            }
+            return ok({ track_id: track.id, param: d.id, value }, false);
+          }
+          if (
+            instrument.type === "sampler" &&
+            instrument.mode.type === "melodic" &&
+            target.param === "root" &&
+            value >= 0 &&
+            value <= 127 &&
+            value % 1 === 0
+          ) {
+            return ok({ track_id: track.id, param: "root", value }, false);
+          }
+          return err(
+            "invalid_args",
+            `track "${track.id}" has no numeric instrument param ${JSON.stringify(target.param)} — use the matching committed setter's parameter list`,
+          );
+        }
+        return err(
+          "invalid_args",
+          `unknown preview target kind ${JSON.stringify(target.kind)}. Valid kinds: track_volume, track_pan, send, effect_param, instrument_param`,
+        );
+      }
       case "preview_sample": {
         const gain = args.gain_db;
         if (

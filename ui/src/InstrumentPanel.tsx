@@ -44,6 +44,7 @@ import { effectivePad, padLabel, setPadPick } from "./padSelection";
 import { pickPaths } from "./pickPath";
 import { noteName } from "./keyboard";
 import { actionForCmd, DispatchError, uiError, type UiError } from "./uiError";
+import { createLivePreview } from "./livePreview";
 import { ChevronDown, ChevronRight, FileUp, Square, Trash2 } from "lucide-solid";
 import "./steps.css";
 
@@ -467,8 +468,23 @@ function ParamSlider(props: {
   // `draft` is the gesture preview; `committed` dedupes the
   // pointerup + change pair that ends one gesture.
   const [draft, setDraft] = createSignal<number | null>(null);
+  const livePreview = createLivePreview(props.transport);
+  onCleanup(() => livePreview.cancel());
   let committed = Number.NaN;
   const shown = () => draft() ?? props.value();
+
+  const previewValue = (raw: number) => {
+    const tid = props.trackId();
+    if (tid === undefined || !Number.isFinite(raw)) return;
+    const v = props.desc.kind === "int" ? Math.round(raw) : raw;
+    livePreview.send({
+      cmd: "preview_param",
+      args: {
+        target: { kind: "instrument_param", track: tid, param: props.desc.name },
+        value: v,
+      },
+    });
+  };
 
   const commitValue = (raw: number) => {
     const v = props.desc.kind === "int" ? Math.round(raw) : raw;
@@ -479,6 +495,7 @@ function ParamSlider(props: {
     const tid = props.trackId();
     if (tid === undefined) return;
     committed = v;
+    livePreview.cancel();
     props.transport
       .dispatch({
         cmd: "set_instrument_param",
@@ -515,11 +532,14 @@ function ParamSlider(props: {
       onPreview={(v) => {
         if (draft() === null) committed = Number.NaN;
         setDraft(v);
+        previewValue(v);
       }}
       onCommit={commitValue}
       onRangeInput={(e) => {
         if (draft() === null) committed = Number.NaN;
-        setDraft(Number(e.currentTarget.value));
+        const v = Number(e.currentTarget.value);
+        setDraft(v);
+        previewValue(v);
       }}
       onRangeChange={(e) => commit(e.currentTarget)}
       onRangePointerUp={(e) => commit(e.currentTarget)}

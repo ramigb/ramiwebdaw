@@ -5,8 +5,8 @@
 
 use loro::LoroMap;
 use rdaw_core::{
-    Command, Core, Instrument, Origin, ProjectDoc, Query, SamplerMode, TrackKind, TrackRole,
-    SYNTH_PARAMS,
+    Command, Core, Instrument, Origin, PreviewParamTarget, ProjectDoc, Query, SamplerMode,
+    TrackKind, TrackRole, SYNTH_PARAMS,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -113,6 +113,36 @@ fn add_track_per_preset_default_names_suffix() {
     let p = core.project();
     let names: Vec<&str> = p.tracks.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["Synth", "Synth 2", "Sampler"]);
+}
+
+#[test]
+fn preview_instrument_param_validates_without_writing() {
+    let mut core = Core::new_empty();
+    let tid = add_track(&mut core, "synth_basic");
+    let before = core.project();
+    let Instrument::Synth { params } = track_instrument(&before, &tid) else {
+        panic!("synth track")
+    };
+    let committed = params["cutoff_hz"];
+
+    let ok = core
+        .dispatch(
+            Command::PreviewParam {
+                target: PreviewParamTarget::InstrumentParam {
+                    track: tid.clone(),
+                    param: "cutoff_hz".to_string(),
+                },
+                value: 400.0,
+            },
+            user(),
+        )
+        .expect("synth param preview validates");
+    assert!(!ok.changed);
+    let after = core.project();
+    let Instrument::Synth { params } = track_instrument(&after, &tid) else {
+        panic!("synth track")
+    };
+    assert_eq!(params["cutoff_hz"], committed, "no document write");
 }
 
 #[test]

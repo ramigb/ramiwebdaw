@@ -20,15 +20,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rdaw_analysis::{spectrogram_png, SpectrogramOpts, XAxis};
 use rdaw_core::{
-    analyze_features, compare_features, media, spectrogram_json, AnalyzeOpts, AudioDeviceInfo,
-    AuditionTarget, CaptureSource, Clip, Command, Core, CoreError, DispatchOk, Instrument, Origin,
-    PreviewSource, Project, Query, SamplerMode, SecRange, TickRange, TrackKind, TransportState,
-    BAR_TICKS, DEFAULT_VELOCITY, PPQ,
+    analyze_features, compare_features, effect_params, media, spectrogram_json, AnalyzeOpts,
+    AudioDeviceInfo, AuditionTarget, CaptureSource, Clip, Command, Core, CoreError, DispatchOk,
+    EffectKind, Instrument, Origin, PreviewParamTarget, PreviewSource, Project, Query, SamplerMode,
+    SecRange, TickRange, TrackKind, TransportState, BAR_TICKS, DEFAULT_VELOCITY, PPQ,
 };
 use rdaw_engine::{
-    audition, audition_instrument, channel, compile_with_audio, decode_mono, kit_sample, wav_file,
-    AudioBuffers, AudioRenderer, ControlSendError, Engine, EngineHandle, EngineProject,
-    InputSource, LoopbackLine, NullOutput, PluginNote, Preview, Recording, METER_BUS_CAP,
+    audition, audition_instrument, channel, compile_with_audio, decode_mono, kit_sample,
+    synth_field, wav_file, AudioBuffers, AudioRenderer, ControlSendError, Engine, EngineHandle,
+    EngineProject, InputSource, LiveParam, LoopbackLine, NullOutput, PluginNote, Preview,
+    Recording, METER_BUS_CAP,
 };
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
@@ -2590,9 +2591,12 @@ impl Dispatcher {
                     }
                 }
                 self.push_to_engine(&cmd, &ok, before)?;
-                // preview_sample/audition_note: feed the engine's
-                // preview voice (a no-op for every other command and
-                // when no engine is attached).
+                // Continuous-control gestures: apply the already
+                // validated value to the live graph without recompiling
+                // or touching the document. `preview_sample`/
+                // `audition_note` feed the preview voice (both are
+                // no-ops for every other command and with no engine).
+                self.push_live_param(&cmd)?;
                 self.push_preview(&cmd)?;
                 // A marked keeper on a kit slot also folds the pads'
                 // sample embeddings into the track role's taste
@@ -3499,6 +3503,96 @@ impl Dispatcher {
             // Record intent only after the send lands: a failed send keeps
             // the old intent so a retry diffs and resends.
             link.playing = now.playing;
+        }
+        Ok(())
+    }
+
+    /// Compiled mixer bus index of a strip id in `project`: tracks in
+    /// order, then returns, then master — exactly `compile`'s graph.
+    fn live_strip_bus(project: &Project, id: &str) -> Option<u32> {
+        if id == "master" {
+            return Some((project.tracks.len() + project.returns.len()) as u32);
+        }
+        if let Some(i) = project.tracks.iter().position(|t| t.id == id) {
+            return Some(i as u32);
+        }
+        project
+            .returns
+            .iter()
+            .position(|r| r.id == id)
+            .map(|i| (project.tracks.len() + i) as u32)
+    }
+
+    /// `preview_param` only: resolve the core-validated target against
+    /// the CURRENT compiled project and queue one fixed-size live-graph
+    /// write. This is the low-latency gesture fast path — no recompile,
+    /// no document write, no allocation on the audio thread. Targets the
+    /// fast path cannot express yet (a send not already compiled,
+    /// Pandora/plugin-owned params, non-synth instruments) validate in
+    /// the core but become a no-op here; their release commit still lands
+    /// through the normal recompile path.
+    fn push_live_param(&mut self, cmd: &Command) -> Result<(), CoreError> {
+        let Command::PreviewParam { target, value } = cmd else {
+            return Ok(());
+        };
+        let Some(link) = self.engine.as_ref() else {
+            return Ok(());
+        };
+        let project = self.project_for_engine();
+        let compiled = link.last_compiled.as_deref();
+        let live = match target {
+            PreviewParamTarget::TrackVolume { track } => Self::live_strip_bus(&project, track)
+                .map(|bus| LiveParam::StripVolume { bus, value: *value }),
+            PreviewParamTarget::TrackPan { track } => Self::live_strip_bus(&project, track)
+                .map(|bus| LiveParam::StripPan { bus, value: *value }),
+            PreviewParamTarget::Send { track, return_id } => (|| {
+                let bus = Self::live_strip_bus(&project, track)?;
+                let return_bus = Self::live_strip_bus(&project, return_id)?;
+                let strip = compiled?.mixer.buses.get(bus as usize)?;
+                let send = strip.sends.iter().position(|s| s.bus == return_bus)? as u32;
+                Some(LiveParam::Send {
+                    bus,
+                    send,
+                    value: *value,
+                })
+            })(),
+            PreviewParamTarget::EffectParam {
+                track,
+                effect,
+                param,
+            } => (|| {
+                let bus = Self::live_strip_bus(&project, track)?;
+                let strip = compiled?.mixer.buses.get(bus as usize)?;
+                let slot = strip.fx.iter().position(|s| s.effect_id == *effect)? as u32;
+                let fx = strip.fx.get(slot as usize)?;
+                if matches!(fx.kind, EffectKind::Plugin | EffectKind::Pandora) {
+                    return None;
+                }
+                let param = effect_params(fx.kind).iter().position(|d| d.id == param)? as u32;
+                Some(LiveParam::EffectParam {
+                    bus,
+                    slot,
+                    param,
+                    value: *value,
+                })
+            })(),
+            PreviewParamTarget::InstrumentParam { track, param } => (|| {
+                let track_index = project.tracks.iter().position(|t| t.id == *track)? as u32;
+                let patch = compiled?
+                    .synth_track_patches
+                    .get(track_index as usize)
+                    .copied()
+                    .flatten()?;
+                let field = synth_field(param)?;
+                Some(LiveParam::SynthParam {
+                    patch,
+                    field,
+                    value: *value,
+                })
+            })(),
+        };
+        if let Some(live) = live {
+            link.handle.set_live_param(live).map_err(engine_busy)?;
         }
         Ok(())
     }
@@ -5458,6 +5552,7 @@ mod tests {
                 "beatbox_to_pattern",
                 "preview_sample",
                 "audition_note",
+                "preview_param",
                 "add_chat_message",
                 "show",
                 "select",
@@ -5611,6 +5706,34 @@ mod tests {
         renderer.render(&mut buf, 2);
         let t = d.call("get_transport", json!({})).unwrap();
         assert_eq!(t.value["playing"], json!(false));
+    }
+
+    #[test]
+    fn preview_param_is_doc_free_and_reaches_the_engine_ring() {
+        let (handle, mut renderer) = rdaw_engine::channel(48_000);
+        let mut d = dispatcher();
+        d.attach_engine(handle, 48_000);
+        let mut buf = vec![0.0f32; 512];
+        let track = d.call("add_track", json!({"kind": "audio"})).unwrap().value["track_id"]
+            .as_str()
+            .expect("track_id")
+            .to_string();
+        renderer.render(&mut buf, 2);
+
+        let before = d.call("get_context", json!({})).unwrap().value;
+        let ok = d
+            .call(
+                "preview_param",
+                json!({
+                    "target": {"kind": "track_volume", "track": track},
+                    "value": -12.0
+                }),
+            )
+            .unwrap();
+        assert!(!ok.changed, "preview is runtime-only: {ok:?}");
+        renderer.render(&mut buf, 2);
+        let after = d.call("get_context", json!({})).unwrap().value;
+        assert_eq!(before, after, "preview wrote the document");
     }
 
     #[test]

@@ -27,7 +27,7 @@ use rdaw_core::CoreError;
 
 use crate::fx::FxStates;
 use crate::meters::SharedMeters;
-use crate::{Engine, EngineProject, LiveGraph, Preview};
+use crate::{Engine, EngineProject, LiveGraph, LiveParam, Preview};
 
 /// Control ring capacity in messages. A host sends at most a handful
 /// per block (project swap + transport), so 64 is generous; a full ring
@@ -77,6 +77,9 @@ enum Control {
     Stop,
     /// Move the playhead to `tick` (PPQ 960).
     SetPlayhead(u64),
+    /// Apply one runtime-only continuous-control value to the live
+    /// strip graph (`preview_param`'s engine fast path).
+    LiveParam(LiveParam),
     /// Play `Preview` once through the preview voice — over the
     /// transport or while stopped.
     Preview(Preview),
@@ -308,6 +311,13 @@ impl EngineHandle {
     /// Move the playhead to `tick` (PPQ 960).
     pub fn set_playhead(&self, tick: u64) -> Result<(), ControlSendError> {
         self.send(Control::SetPlayhead(tick))
+    }
+
+    /// Apply a runtime-only continuous-control value to the live graph
+    /// (`preview_param`). The caller resolves document ids to compiled
+    /// indices; the audio thread only writes fixed-capacity slots.
+    pub fn set_live_param(&self, param: LiveParam) -> Result<(), ControlSendError> {
+        self.send(Control::LiveParam(param))
     }
 
     /// Queue a one-shot preview (`preview_sample`/`audition_note`):
@@ -1028,6 +1038,7 @@ impl AudioRenderer {
                         .set_project_quantized_with_scratch(project, scratch, fx, live, quantum);
                     self.retire_old(old);
                 }
+                Ok(Control::LiveParam(param)) => self.engine.apply_live_param(param),
                 Ok(Control::Preview(p)) => self.start_preview(p),
                 Ok(Control::SetInput(input)) => self.swap_input(input),
                 Ok(Control::StartRecording {

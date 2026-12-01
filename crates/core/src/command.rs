@@ -37,6 +37,50 @@ fn instrument_param_value_schema(_: &mut schemars::SchemaGenerator) -> schemars:
     schemars::json_schema!({ "type": ["number", "string"] })
 }
 
+/// Which continuous parameter a [`Command::PreviewParam`] moves.
+///
+/// The variants mirror the committed setters they validate against:
+/// `set_track_volume`, `set_track_pan`, `set_send`, `set_effect_param`
+/// and `set_instrument_param`. Values use the same native units and
+/// ranges as those commands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PreviewParamTarget {
+    /// A strip fader: a track id, a return-bus id, or `"master"`.
+    TrackVolume {
+        /// Id of the strip to move.
+        track: String,
+    },
+    /// A strip pan knob: a track id, a return-bus id, or `"master"`.
+    TrackPan {
+        /// Id of the strip to move.
+        track: String,
+    },
+    /// A track send into a return bus.
+    Send {
+        /// Id of the sending track.
+        track: String,
+        /// Id of the return bus the send feeds.
+        return_id: String,
+    },
+    /// One parameter of a built-in or Pandora effect slot.
+    EffectParam {
+        /// Id of the strip holding the effect: a track, return, or `"master"`.
+        track: String,
+        /// Id of the effect slot.
+        effect: String,
+        /// Effect param id.
+        param: String,
+    },
+    /// One numeric parameter of a synth instrument.
+    InstrumentParam {
+        /// Id of the instrument track.
+        track: String,
+        /// Synth param id.
+        param: String,
+    },
+}
+
 /// A mutation of project state, dispatched via
 /// [`Core::dispatch`](crate::Core::dispatch).
 ///
@@ -3323,6 +3367,30 @@ pub enum Command {
         velocity: Option<f64>,
     },
 
+    /// Preview one continuous-control value through the host's audio
+    /// engine without writing the document.
+    ///
+    /// This is the low-latency gesture path behind fader, pan, send,
+    /// effect-param, and synth-param drags: the host validates the target
+    /// exactly like the matching committed setter, applies the value to
+    /// the live engine when it can, and keeps history untouched. Runtime
+    /// only: no document write, NOT undoable, never synced. UIs may send
+    /// it repeatedly during a pointer drag and must send the committed
+    /// setter once on release. `value` uses the same native unit and range
+    /// as the matching setter (dB for volume/send, −1–1 for pan, native
+    /// param units for effect/instrument params). Returns the same shape
+    /// as the matching setter with `changed:false`. Unsupported live
+    /// targets (for example plugin-owned params) still validate; the host
+    /// simply has nothing it can preview before the release commit.
+    ///
+    /// Example: `{"cmd":"preview_param","args":{"target":{"kind":"track_pan","track":"t3f9k1"},"value":-0.25}}`
+    PreviewParam {
+        /// What the preview moves.
+        target: PreviewParamTarget,
+        /// Preview value in the target's native units.
+        value: f64,
+    },
+
     /// Append a message to the project's agent chat.
     ///
     /// `role`: `"user"` (a human's prompt) or `"assistant"` (the
@@ -3641,6 +3709,7 @@ impl Command {
             Command::BeatboxToPattern { .. } => "beatbox_to_pattern",
             Command::PreviewSample { .. } => "preview_sample",
             Command::AuditionNote { .. } => "audition_note",
+            Command::PreviewParam { .. } => "preview_param",
             Command::AddChatMessage { .. } => "add_chat_message",
             Command::Show { .. } => "show",
             Command::Select { .. } => "select",
@@ -5543,6 +5612,15 @@ mod tests {
                 "audition_note",
             ),
             (
+                Command::PreviewParam {
+                    target: PreviewParamTarget::TrackVolume {
+                        track: String::new(),
+                    },
+                    value: 0.0,
+                },
+                "preview_param",
+            ),
+            (
                 Command::AddChatMessage {
                     role: String::new(),
                     text: String::new(),
@@ -5896,6 +5974,12 @@ mod tests {
                 track: String::new(),
                 key: 0,
                 velocity: None,
+            },
+            Command::PreviewParam {
+                target: PreviewParamTarget::TrackVolume {
+                    track: String::new(),
+                },
+                value: 0.0,
             },
             Command::AddChatMessage {
                 role: String::new(),
