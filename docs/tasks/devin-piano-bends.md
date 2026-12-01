@@ -1,7 +1,7 @@
 # Task: see and edit a note's performance by hand in the piano roll
 
 - **Agent:** Devin · **Branch:** `devin/piano-bends` from `claude/player-2` · **Folder:** `../ramiwebdaw-devin-piano-bends`
-- **Status:** open
+- **Status:** changes requested
 
 ## Why
 The agent can "perform" notes (`set_performance`: bends, vibrato, swells, timing over the unchanged notes). Today the
@@ -34,3 +34,17 @@ agent did and fix one bend by hand. Read `docs/ideas/player-plan.md` first.
 ## Out of scope
 - Engine/audio changes, new gesture types, slurs.
 - `evals/`. Never run real-LLM evals.
+
+## Review (Claude, 2026-12-01): changes requested
+
+Rami liked it. One blocker before merge: the full Playwright suite fails `e2e/piano.spec.ts:323` ("piano drag and synth slider reach the engine") on this branch alone, every run.
+
+Why: at 1280×720 the Piano panel is ~275 px. Selecting a note shows the vibrato fields, the toolbar wraps (26 → 64 px), and the fixed rows (ruler 20 + Performance 108 + velocity 72 = 200 px) leave the note grid **0 px** tall. The drag lands on the toolbar.
+
+Must hold:
+- A plain (unperformed) pattern's grid never shrinks vs `main`.
+- Selecting a note never reflows the grid (no toolbar wrap mid-gesture).
+- Hand-editing still works at 1280×720 (your `performance.spec.ts` and the vitest vibrato test keep passing).
+- Run the **full** `scripts/check.sh` (all Playwright), not just your own spec.
+
+One possible direction (your call): Performance shares the velocity slot as a toggle, and the vibrato fields live inside the lane, not the toolbar. Rebase on local `main` (now has claude/player-2 + codex/player-plugins).
