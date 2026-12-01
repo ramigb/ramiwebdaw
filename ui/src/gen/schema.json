@@ -250,7 +250,7 @@
             "type": "array"
           },
           "gate": {
-            "description": "Length × written, 0.05–4.",
+            "description": "Length × written, 0.05–16.",
             "format": "float",
             "type": [
               "number",
@@ -258,7 +258,7 @@
             ]
           },
           "shift_ms": {
-            "description": "Ms late (+) or early (−), ±250.",
+            "description": "Ms late (+) or early (−), ±2000.",
             "format": "float",
             "type": "number"
           },

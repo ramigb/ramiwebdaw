@@ -2,7 +2,9 @@
 //! score JSON through the bundled GM font with per-note gestures. Generic on
 //! purpose: all musical knowledge lives in the score the agent writes.
 //!
-//!   cargo run -p rdaw-engine --example perform -- <score.json> <out.wav> [--flat]
+//!   cargo run -p rdaw-engine --example perform -- <score.json> <out.wav> [--flat] [--app]
+//!
+//! `--app` renders through the app path (commands + set_performance) instead.
 //!
 //! Score: { "bpm", "program", "bend_range" (semitones, default 12), "flat_vel" (default 100),
 //!   "notes": [{ "t", "len" (beats), "key", "vel",
@@ -51,14 +53,153 @@ struct Note {
     release: bool,
 }
 
+/// `--app`: the same score through the app's own path (Core commands ->
+/// `set_performance` -> compile -> offline render), proving the in-app player
+/// can express it. Slurs are ignored (phase 1 has none).
+fn render_app(score: &Value, out_path: &str, flat: bool) {
+    use rdaw_core::{Command, Core, NewNote, NoteGestures, Origin, BAR_TICKS, PPQ};
+    let user = || Origin::User("perform".into());
+    let call = |core: &mut Core, c: Command| {
+        core.dispatch(c, user())
+            .unwrap_or_else(|e| panic!("{e}"))
+            .value
+    };
+    let bpm = score["bpm"].as_f64().expect("bpm");
+    let program = score["program"].as_i64().expect("program");
+    let mut core = Core::new_empty();
+    call(&mut core, Command::SetTempo { bpm });
+    let track = call(
+        &mut core,
+        Command::AddTrack {
+            kind: "instrument".into(),
+            instrument_preset: Some(format!("gm_{program:03}")),
+            name: None,
+            index: None,
+        },
+    )["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let notes: Vec<&Value> = score["notes"].as_array().expect("notes").iter().collect();
+    let tick = |b: f64| (b * f64::from(PPQ)).round() as u64;
+    let end = notes
+        .iter()
+        .map(|n| tick(n["t"].as_f64().unwrap() + n["len"].as_f64().unwrap()))
+        .max()
+        .unwrap_or(1);
+    let len = end.div_ceil(BAR_TICKS) * BAR_TICKS;
+    let r = call(
+        &mut core,
+        Command::CreatePattern {
+            track: track.clone(),
+            name: None,
+            length_ticks: Some(len),
+        },
+    );
+    let pattern = r["pattern_id"].as_str().unwrap().to_string();
+    let slot = r["slot_id"].as_str().unwrap().to_string();
+    let new_notes = notes
+        .iter()
+        .map(|n| NewNote {
+            key: n["key"].as_u64().unwrap(),
+            start: tick(n["t"].as_f64().unwrap()),
+            len: tick(n["len"].as_f64().unwrap()).max(1),
+            vel: Some(
+                if flat {
+                    score["flat_vel"].as_f64().unwrap_or(100.0)
+                } else {
+                    n["vel"].as_f64().unwrap_or(100.0)
+                } / 127.0,
+            ),
+            detune: None,
+        })
+        .collect();
+    let ids = call(
+        &mut core,
+        Command::AddNotes {
+            pattern: pattern.clone(),
+            notes: new_notes,
+        },
+    );
+    let gestures = notes
+        .iter()
+        .zip(ids["note_ids"].as_array().unwrap())
+        .map(|(n, id)| {
+            let g: NotePerformance = serde_json::from_value(serde_json::json!({
+                "shift_ms": n["shift_ms"].as_f64().unwrap_or(0.0),
+                "gate": n["gate"].as_f64(),
+                "bend": n["bend"].as_array().cloned().unwrap_or_default(),
+                "vibrato": n["vib"].is_object().then(|| n["vib"].clone()),
+                "expr": n["expr"].as_array().cloned().unwrap_or_default(),
+            }))
+            .expect("gestures parse");
+            NoteGestures {
+                id: id.as_str().unwrap().to_string(),
+                gestures: Some(g),
+            }
+        })
+        .collect();
+    call(
+        &mut core,
+        Command::SetPerformance {
+            pattern,
+            notes: gestures,
+            on: Some(!flat),
+        },
+    );
+    call(
+        &mut core,
+        Command::AddPatternClip {
+            track,
+            slot: Some(slot),
+            pattern: None,
+            start: 0,
+            len: Some(len),
+        },
+    );
+    let ep = rdaw_engine::compile(&core.project(), SR);
+    let secs = len as f64 / f64::from(PPQ) * 60.0 / bpm + TAIL_S + 1.0;
+    write_wav(
+        rdaw_engine::render_offline(&ep, SR, (secs * f64::from(SR)) as usize, 256),
+        out_path,
+    );
+}
+
+fn write_wav(lr: Vec<f32>, out_path: &str) {
+    let gain = 10f32.powf((TARGET_LUFS - lufs_integrated_stereo(&lr, SR)) / 20.0);
+    let peak = lr.iter().fold(0f32, |m, s| m.max(s.abs())) * gain;
+    eprintln!(
+        "gain {gain:.3}, peak after {peak:.3}, {:.2} s",
+        lr.len() as f64 / 2.0 / f64::from(SR)
+    );
+    assert!(
+        peak < 1.0,
+        "would clip at {TARGET_LUFS} LUFS: lower TARGET_LUFS"
+    );
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: SR,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(out_path, spec).unwrap();
+    for s in lr {
+        w.write_sample((s * gain * 32767.0).round() as i16).unwrap();
+    }
+    w.finalize().unwrap();
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flat = args.iter().any(|a| a == "--flat");
     let pos: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let [score_path, out_path] = pos[..] else {
-        panic!("usage: perform <score.json> <out.wav> [--flat]");
+        panic!("usage: perform <score.json> <out.wav> [--flat] [--app]");
     };
     let score: Value = serde_json::from_str(&std::fs::read_to_string(score_path).unwrap()).unwrap();
+    if args.iter().any(|a| a == "--app") {
+        return render_app(&score, out_path, flat);
+    }
     let bpm = score["bpm"].as_f64().expect("bpm");
     let program = score["program"].as_i64().expect("program") as i32;
     let range = score["bend_range"].as_f64().unwrap_or(12.0);
@@ -223,26 +364,8 @@ fn main() {
     l.truncate(total);
     r.truncate(total);
 
-    let lr: Vec<f32> = l.iter().zip(&r).flat_map(|(a, b)| [*a, *b]).collect();
-    let gain = 10f32.powf((TARGET_LUFS - lufs_integrated_stereo(&lr, SR)) / 20.0);
-    let peak = lr.iter().fold(0f32, |m, s| m.max(s.abs())) * gain;
-    eprintln!(
-        "gain {gain:.3}, peak after {peak:.3}, {:.2} s",
-        total as f64 / f64::from(SR)
+    write_wav(
+        l.iter().zip(&r).flat_map(|(a, b)| [*a, *b]).collect(),
+        out_path,
     );
-    assert!(
-        peak < 1.0,
-        "would clip at {TARGET_LUFS} LUFS: lower TARGET_LUFS"
-    );
-    let spec = hound::WavSpec {
-        channels: 2,
-        sample_rate: SR,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut w = hound::WavWriter::create(out_path, spec).unwrap();
-    for s in lr {
-        w.write_sample((s * gain * 32767.0).round() as i16).unwrap();
-    }
-    w.finalize().unwrap();
 }

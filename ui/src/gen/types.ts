@@ -2631,11 +2631,11 @@ export interface NotePerformance {
    */
   expr?: [number, number][];
   /**
-   * Length × written, 0.05–4.
+   * Length × written, 0.05–16.
    */
   gate?: number | null;
   /**
-   * Ms late (+) or early (−), ±250.
+   * Ms late (+) or early (−), ±2000.
    */
   shift_ms?: number;
   /**

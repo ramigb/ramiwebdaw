@@ -1081,11 +1081,12 @@ impl Default for Performance {
 
 /// Max points in a [`NotePerformance`] curve.
 pub const PERF_CURVE_MAX_POINTS: usize = 32;
-/// `shift_ms` range.
-pub const PERF_SHIFT_MS_MAX: f32 = 250.0;
+/// `shift_ms` range: room for rubato that adds up over a phrase.
+pub const PERF_SHIFT_MS_MAX: f32 = 2000.0;
 /// `gate` range.
 pub const PERF_GATE_MIN: f32 = 0.05;
-pub const PERF_GATE_MAX: f32 = 4.0;
+/// Let-ring on plucked strings rings several written lengths.
+pub const PERF_GATE_MAX: f32 = 16.0;
 /// Curve time range in ms from the note's (shifted) onset.
 pub const PERF_CURVE_MS_MAX: f32 = 12_000.0;
 /// `bend` range in cents.
@@ -1095,10 +1096,10 @@ pub const PERF_BEND_CENTS_MAX: f32 = 2400.0;
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotePerformance {
-    /// Ms late (+) or early (−), ±250.
+    /// Ms late (+) or early (−), ±2000.
     #[serde(skip_serializing_if = "is_zero_f32")]
     pub shift_ms: f32,
-    /// Length × written, 0.05–4.
+    /// Length × written, 0.05–16.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate: Option<f32>,
     /// Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.
@@ -1142,11 +1143,11 @@ impl NotePerformance {
         let mut p = Vec::new();
         let bad = |v: f32, lo: f32, hi: f32| !v.is_finite() || v < lo || v > hi;
         if bad(self.shift_ms, -PERF_SHIFT_MS_MAX, PERF_SHIFT_MS_MAX) {
-            p.push(format!("shift_ms {} must be −250–250", self.shift_ms));
+            p.push(format!("shift_ms {} must be −2000–2000", self.shift_ms));
         }
         if let Some(g) = self.gate {
             if bad(g, PERF_GATE_MIN, PERF_GATE_MAX) {
-                p.push(format!("gate {g} must be 0.05–4"));
+                p.push(format!("gate {g} must be 0.05–16"));
             }
         }
         for (name, pts, lo, hi) in [

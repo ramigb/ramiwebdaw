@@ -161,6 +161,107 @@ fn gm_follows_the_bend_curve() {
 }
 
 #[test]
+fn a_note_shifted_past_its_neighbour_still_plays() {
+    // Note A (written at 0) is pushed 300 ms late, past note B (written at
+    // 250 ms): both onsets must sound, in played order.
+    let mut core = Core::new_empty();
+    core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
+        .unwrap();
+    let track = core
+        .dispatch(
+            Command::AddTrack {
+                kind: "instrument".into(),
+                instrument_preset: Some("gm_073".into()),
+                name: None,
+                index: None,
+            },
+            user(),
+        )
+        .unwrap()
+        .value["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = core
+        .dispatch(
+            Command::CreatePattern {
+                track: track.clone(),
+                name: None,
+                length_ticks: Some(BAR_TICKS),
+            },
+            user(),
+        )
+        .unwrap();
+    let pattern = r.value["pattern_id"].as_str().unwrap().to_string();
+    let slot = r.value["slot_id"].as_str().unwrap().to_string();
+    let quarter = u64::from(PPQ);
+    let ids = core
+        .dispatch(
+            Command::AddNotes {
+                pattern: pattern.clone(),
+                notes: vec![
+                    NewNote {
+                        key: 69,
+                        start: 0,
+                        len: quarter / 4,
+                        vel: None,
+                        detune: None,
+                    },
+                    NewNote {
+                        key: 81,
+                        start: quarter / 2,
+                        len: quarter / 4,
+                        vel: None,
+                        detune: None,
+                    },
+                ],
+            },
+            user(),
+        )
+        .unwrap()
+        .value["note_ids"]
+        .clone();
+    core.dispatch(
+        Command::SetPerformance {
+            pattern,
+            notes: vec![NoteGestures {
+                id: ids[0].as_str().unwrap().into(),
+                gestures: Some(NotePerformance {
+                    shift_ms: 300.0,
+                    ..Default::default()
+                }),
+            }],
+            on: None,
+        },
+        user(),
+    )
+    .unwrap();
+    core.dispatch(
+        Command::AddPatternClip {
+            track,
+            slot: Some(slot),
+            pattern: None,
+            start: 0,
+            len: Some(BAR_TICKS),
+        },
+        user(),
+    )
+    .unwrap();
+    let x = left(&render(&core.project()));
+    let b = onset(&x);
+    assert!(
+        // Within 30 ms: the flute's attack takes ~17 ms to cross the onset level.
+        b.abs_diff(SR as usize / 4) < SR as usize * 3 / 100,
+        "B (A5) first, at 250 ms: {b}"
+    );
+    let a = SR as usize * 3 / 10;
+    assert!(
+        (pitch_hz(&x, a + 2400, a + 9600) - 440.0).abs() < 15.0,
+        "A4 sounds after its shift"
+    );
+}
+
+#[test]
 fn shift_moves_the_onset_and_keeps_the_written_note() {
     let late = NotePerformance {
         shift_ms: 100.0,

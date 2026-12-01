@@ -166,7 +166,7 @@ fn set_performance_errors_teach_the_fix() {
     assert!(msg.contains(&ids[0]), "lists valid ids: {msg}");
 
     let mut bad = scoop();
-    bad.shift_ms = 900.0;
+    bad.shift_ms = 2500.0;
     bad.bend.push([50.0, 9000.0]);
     let e = set(
         &mut core,
@@ -178,7 +178,10 @@ fn set_performance_errors_teach_the_fix() {
         None,
     );
     let msg = e["error"].as_str().unwrap();
-    assert!(msg.contains("−250–250") && msg.contains("bend[2]"), "{msg}");
+    assert!(
+        msg.contains("−2000–2000") && msg.contains("bend[2]"),
+        "{msg}"
+    );
     assert!(set(&mut core, &pat, vec![], None)["error"].is_string());
 }
 
@@ -219,7 +222,7 @@ fn stored_gestures_are_untrusted() {
     let clamped = &p.notes[&ids[2]];
     assert_eq!(
         (clamped.shift_ms, clamped.gate, clamped.bend[0][1]),
-        (250.0, Some(0.05), 2400.0)
+        (2000.0, Some(0.05), 2400.0)
     );
     assert!(
         !p.notes.contains_key("ghost-note"),
