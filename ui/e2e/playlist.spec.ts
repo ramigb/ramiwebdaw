@@ -469,9 +469,16 @@ test("playlist: duplicate, make unique, track op (live engine)", async ({
   expect(patternOf(forked.slot)).not.toBe(patternOf(orig.slot));
   await shotM5(page, "duplicate-make-unique");
 
-  // One track gesture through visible controls: double-click the
-  // track name, type, Enter → ONE rename_track.
-  await page.getByTestId(`track-name-${drumsId}`).dblclick();
+  // One track gesture through visible controls: right-click the track
+  // header, choose Rename, type, Enter → ONE rename_track. (Header
+  // double-click is now the pattern-editor shortcut.)
+  await page
+    .getByTestId(`track-header-${drumsId}`)
+    .click({ button: "right", position: { x: 60, y: 12 } });
+  await page
+    .getByTestId("context-menu")
+    .getByRole("menuitem", { name: "Rename" })
+    .click();
   const nameInput = page.getByTestId(`track-name-${drumsId}`);
   await expect(nameInput).toBeFocused();
   await page.keyboard.type("Beats");

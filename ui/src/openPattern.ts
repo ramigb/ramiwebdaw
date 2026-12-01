@@ -127,6 +127,151 @@ export function openPatternTarget(
   };
 }
 
+export type PatternEditorView = "steps" | "piano";
+
+export interface PatternEditorChoice {
+  view: PatternEditorView;
+  /** The active pattern to open, when the track has one. */
+  patternId: string | undefined;
+}
+
+const midiKey = (v: unknown): number | null =>
+  typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 127
+    ? v
+    : null;
+
+/** Row keys Steps can actually show for `track` (kit pads or slicer
+ * slices). An instrument with zero rows is treated as unavailable for
+ * Steps: sending the user there would only show the "no pads/markers"
+ * empty note. */
+function stepRowKeys(
+  context: ProjectContext | undefined,
+  trackId: string,
+): Set<number> {
+  const track = context?.project.tracks?.find((t) => t?.id === trackId);
+  const inst = track?.kind?.instrument;
+  const keys = new Set<number>();
+  if (inst?.type === "slicer") {
+    const root = midiKey(inst.root_key) ?? 36;
+    const markers = Array.isArray(inst.markers_sec) ? inst.markers_sec : [];
+    markers.forEach((m, i) => {
+      if (typeof m === "number" && Number.isFinite(m) && root + i <= 127) {
+        keys.add(root + i);
+      }
+    });
+    return keys;
+  }
+  if (inst?.type === "sampler" && inst.mode?.type === "kit") {
+    const pads = Array.isArray(inst.mode.pads) ? inst.mode.pads : [];
+    for (const p of pads) {
+      const key = midiKey((p as { key?: unknown } | null)?.key);
+      if (key !== null) keys.add(key);
+    }
+  }
+  return keys;
+}
+
+/** Active pattern ids of every slot owned by `trackId`, in slot order. */
+function activePatternsOfTrack(
+  context: ProjectContext | undefined,
+  trackId: string,
+): string[] {
+  const project = context?.project;
+  const patterns = project?.patterns;
+  const out: string[] = [];
+  for (const slot of Object.values(project?.slots ?? {})) {
+    if (slot == null || slot.track !== trackId || !Array.isArray(slot.variants)) {
+      continue;
+    }
+    const active = typeof slot.active === "number" ? slot.active : 0;
+    const pid = slot.variants[active] ?? slot.variants[0];
+    if (
+      typeof pid === "string" &&
+      (patterns == null || pid in patterns) &&
+      !out.includes(pid)
+    ) {
+      out.push(pid);
+    }
+  }
+  return out;
+}
+
+/** The track's most recently created pattern, like the Playlist lane's
+ * double-click fallback: variants in `project.patterns` insertion order,
+ * last wins. */
+function latestPatternOfTrack(
+  context: ProjectContext | undefined,
+  trackId: string,
+): string | undefined {
+  const project = context?.project;
+  const patterns = project?.patterns;
+  if (patterns == null) return undefined;
+  const owned = new Set(
+    Object.values(project?.slots ?? {})
+      .filter((s) => s != null && s.track === trackId)
+      .flatMap((s) => (Array.isArray(s.variants) ? s.variants : [])),
+  );
+  const ids = Object.keys(patterns).filter((p) => owned.has(p));
+  return ids[ids.length - 1];
+}
+
+/**
+ * Pick the editor that can usefully show a track's pattern content.
+ *
+ * Steps wins whenever an active pattern has notes on rows Steps can
+ * show (kit pads or slicer slices); when both editors are populated this
+ * is the requested Steps-first tie-break. A pattern with notes but no
+ * matching step rows goes to Piano. Empty patterns fall back to the
+ * instrument's available editor: Steps when it has rows, Piano otherwise.
+ * `preferredPattern` (a clip's own active pattern) is considered first,
+ * but other active patterns of the track still count — a linked empty
+ * clip should not hide the populated editor another clip uses.
+ */
+export function patternEditorChoice(
+  context: ProjectContext | undefined,
+  trackId: string,
+  preferredPattern?: string,
+): PatternEditorChoice {
+  const project = context?.project;
+  const patterns = project?.patterns;
+  const rowKeys = stepRowKeys(context, trackId);
+  const candidates: string[] = [];
+  const push = (pid: string | undefined) => {
+    if (
+      pid !== undefined &&
+      (patterns == null || pid in patterns) &&
+      !candidates.includes(pid)
+    ) {
+      candidates.push(pid);
+    }
+  };
+  push(preferredPattern);
+  for (const pid of activePatternsOfTrack(context, trackId)) push(pid);
+  if (candidates.length === 0) push(latestPatternOfTrack(context, trackId));
+
+  let firstSteps: string | undefined;
+  let firstPiano: string | undefined;
+  for (const pid of candidates) {
+    const notes = patterns?.[pid]?.notes;
+    if (!Array.isArray(notes)) continue;
+    const validNotes = notes.filter((n) => midiKey(n?.key) !== null);
+    if (validNotes.length > 0) firstPiano ??= pid;
+    if (validNotes.some((n) => rowKeys.has(n.key))) {
+      firstSteps ??= pid;
+    }
+  }
+  if (firstSteps !== undefined) {
+    return { view: "steps", patternId: firstSteps };
+  }
+  if (firstPiano !== undefined) {
+    return { view: "piano", patternId: firstPiano };
+  }
+  return {
+    view: rowKeys.size > 0 ? "steps" : "piano",
+    patternId: candidates[0],
+  };
+}
+
 /**
  * `get_context` → `project.key`: the project key `set_key` writes and
  * `scale_notes` defaults to. Not yet declared on `ProjectContext`, so

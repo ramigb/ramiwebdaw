@@ -264,6 +264,34 @@ describe("playlist view", () => {
     await waitFor(() => getByTestId("step-sequencer"));
   });
 
+  it("double-click a synth clip opens Piano instead of padless Steps", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport, "synth_basic");
+    const { pattern_id } = await dispatch(transport, {
+      cmd: "create_pattern",
+      args: { track },
+    });
+    const pattern = pattern_id as string;
+    const clip = (
+      await dispatch(transport, {
+        cmd: "add_pattern_clip",
+        args: { track, pattern, start: 0 },
+      })
+    ).clip_id as string;
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.dblClick(getByTestId(`playlist-clip-${clip}`));
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith({
+        cmd: "show",
+        args: { view: "piano", target: pattern },
+      }),
+    );
+    await waitFor(() => getByTestId("piano-roll"));
+    expect(queryByTestId("step-grid-empty")).toBeNull();
+  });
+
   it("snap selector is a view-local setting defaulting to bar", async () => {
     const transport = new FakeTransport();
     const { track } = await seedTrack(transport);
@@ -292,6 +320,69 @@ describe("playlist view", () => {
 });
 
 describe("playlist track headers", () => {
+  it("double-clicking a kit track header opens Steps", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport, "starter_kit");
+    const { pattern_id } = await dispatch(transport, {
+      cmd: "create_pattern",
+      args: { track },
+    });
+    const pattern = pattern_id as string;
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.dblClick(getByTestId(`track-header-${track}`));
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith({
+        cmd: "show",
+        args: { view: "steps", target: pattern },
+      }),
+    );
+    await waitFor(() => getByTestId("step-sequencer"));
+  });
+
+  it("double-clicking a synth track header opens Piano instead of padless Steps", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport, "synth_basic");
+    const { pattern_id } = await dispatch(transport, {
+      cmd: "create_pattern",
+      args: { track },
+    });
+    const pattern = pattern_id as string;
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.dblClick(getByTestId(`track-header-${track}`));
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith({
+        cmd: "show",
+        args: { view: "piano", target: pattern },
+      }),
+    );
+    await waitFor(() => getByTestId("piano-roll"));
+    expect(queryByTestId("step-grid-empty")).toBeNull();
+  });
+
+  it("double-clicking the track name opens the editor too", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport, "synth_basic");
+    const { pattern_id } = await dispatch(transport, {
+      cmd: "create_pattern",
+      args: { track },
+    });
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.dblClick(getByTestId(`track-name-${track}`));
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith({
+        cmd: "show",
+        args: { view: "piano", target: pattern_id },
+      }),
+    );
+    await waitFor(() => getByTestId("piano-roll"));
+  });
+
   it("the M button dispatches set_track_mute and aria-pressed follows the mirror", async () => {
     const transport = new FakeTransport();
     const track = await addTrack(transport);
@@ -438,8 +529,17 @@ describe("playlist track headers", () => {
         ([c]) => (c as { cmd?: string }).cmd === "rename_track",
       );
 
-    // Double-click swaps the name span for an inline text field.
-    fireEvent.dblClick(getByTestId(`track-name-${track}`));
+    // Rename is on the header context menu; double-click now opens the
+    // track's pattern editor instead.
+    const chooseRename = () => {
+      fireEvent.contextMenu(getByTestId(`track-header-${track}`));
+      const item = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(".context-menu-item"),
+      ).find((el) => el.textContent === "Rename");
+      if (item === undefined) throw new Error("Rename menu item missing");
+      fireEvent.click(item);
+    };
+    chooseRename();
     const input = getByTestId(`track-name-${track}`) as HTMLInputElement;
     fireEvent.input(input, { target: { value: "Boom bap" } });
     fireEvent.keyDown(input, { key: "Enter" });
@@ -454,7 +554,7 @@ describe("playlist track headers", () => {
     );
 
     // Esc cancels: the field closes with no second dispatch.
-    fireEvent.dblClick(getByTestId(`track-name-${track}`));
+    chooseRename();
     const again = getByTestId(`track-name-${track}`) as HTMLInputElement;
     fireEvent.input(again, { target: { value: "Nope" } });
     fireEvent.keyDown(again, { key: "Escape" });

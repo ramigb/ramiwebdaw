@@ -24,8 +24,9 @@
  * project's 0–1 curve and commits ONE `set_energy_points` on release
  * (docs/product.md §6.14). Double-clicking an empty lane spot places a
  * pattern clip through `add_pattern_clip` (creating a pattern first
- * when the track has none); double-clicking a clip opens its pattern in
- * Steps via `show`. Audio clips draw the slice of the file's waveform
+ * when the track has none); double-clicking a track header or clip opens
+ * its pattern through `show` in Steps or Piano, whichever can usefully
+ * show its notes. Audio clips draw the slice of the file's waveform
  * they play — peaks come from the `audio_peaks` query, fetched once
  * per audio id into a module-level view cache. Snap (bar/beat/step/off)
  * is a view-local setting applied to every gesture. Selecting exactly
@@ -82,7 +83,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-solid";
-import { openPatternTarget } from "./openPattern";
+import { openPatternTarget, patternEditorChoice } from "./openPattern";
 import { focusTrack } from "./trackActions";
 import {
   initials,
@@ -720,9 +721,9 @@ export default function Playlist(props: {
     Record<string, { start?: number; len?: number }>
   >({});
   let rootEl: HTMLDivElement | undefined;
-  // Track-id of the header being renamed inline (double-click on the
-  // name), the header whose color palette row is open, and the header
-  // whose remove button is armed for its second click.
+  // Track-id of the header being renamed inline (from the header
+  // context menu), the header whose color palette row is open, and the
+  // header whose remove button is armed for its second click.
   const [renaming, setRenaming] = createSignal<string | null>(null);
   const [paletteFor, setPaletteFor] = createSignal<string | null>(null);
   const [confirmRemove, setConfirmRemove] = createSignal<string | null>(null);
@@ -2323,6 +2324,25 @@ export default function Playlist(props: {
     return ids[ids.length - 1];
   };
 
+  /** Open the pattern editor that can usefully show this track: Steps
+   * when its rows are populated/available, Piano otherwise. The target
+   * is a pattern when one exists so both editors open the same content;
+   * a patternless track keeps the track id as the focus target. */
+  const showTrackEditor = (trackId: string, preferredPattern?: string) => {
+    const choice = patternEditorChoice(
+      props.context(),
+      trackId,
+      preferredPattern,
+    );
+    run({
+      cmd: "show",
+      args: {
+        view: choice.view,
+        target: choice.patternId ?? trackId,
+      },
+    });
+  };
+
   // Double-click empty space on an instrument lane → place a pattern
   // clip at the snapped tick, creating a pattern first when the track
   // has none. Clip elements stopPropagation so this only fires on gaps.
@@ -2355,13 +2375,30 @@ export default function Playlist(props: {
     });
   };
 
-  // Double-click a clip → open its slot's active pattern in Steps.
-  const onClipDblClick = (e: MouseEvent, clip: ClipView) => {
+  // Double-click a clip → open its slot's active pattern in the editor
+  // that can usefully show it (Steps for populated pad/slice rows,
+  // Piano for melodic or otherwise rowless notes).
+  const onClipDblClick = (e: MouseEvent, clip: ClipView, track: TrackView) => {
     e.stopPropagation();
-    // Audio clips have no pattern — Steps has nothing to show.
+    // Audio clips have no pattern to edit.
     if (clip.kind !== "pattern" || clip.slot === undefined) return;
-    const pattern = slotPattern(clip.slot);
-    run({ cmd: "show", args: { view: "steps", target: pattern ?? null } });
+    showTrackEditor(track.id, slotPattern(clip.slot));
+  };
+
+  // Double-click a track header → open the useful pattern editor.
+  // Rename lives on the header context menu so the gesture is
+  // unambiguous; controls never count as header double-clicks.
+  const onTrackHeaderDblClick = (e: MouseEvent, track: TrackView) => {
+    if (!track.instrument) return;
+    const target = e.target;
+    if (
+      target instanceof HTMLElement &&
+      target.closest("button, input, select, textarea") !== null
+    ) {
+      return;
+    }
+    e.stopPropagation();
+    showTrackEditor(track.id);
   };
 
   // Clip body press: Alt+click splits at the snapped tick and nothing
@@ -3213,7 +3250,7 @@ export default function Playlist(props: {
                     class="pl-lane-head"
                     data-testid={`track-header-${track.id}`}
                     data-selected={focusedTrack() === track.id ? "" : undefined}
-                    title="Click to select this track: the Instrument panel, Steps and Piano follow it."
+                    title="Click to select this track: the Instrument panel, Steps and Piano follow it. Double-click to open its pattern in Steps or Piano — whichever can show its notes."
                     style={{
                       "--track-accent": `var(--track-${track.color + 1})`,
                       "box-shadow":
@@ -3232,6 +3269,7 @@ export default function Playlist(props: {
                       renaming() !== track.id &&
                       onTrackContextMenu(e, track, index())
                     }
+                    onDblClick={(e) => onTrackHeaderDblClick(e, track)}
                     onClick={() =>
                       focusedTrack() !== track.id &&
                       void focusTrack(
@@ -3294,8 +3332,11 @@ export default function Playlist(props: {
                           <span
                             class="pl-lane-name"
                             data-testid={`track-name-${track.id}`}
-                            title={`Track ${track.name} — double-click to rename.`}
-                            onDblClick={() => setRenaming(track.id)}
+                            title={`Track ${track.name} — double-click to open Steps or Piano. To rename, right-click the track header and choose Rename.`}
+                            onDblClick={(e) => {
+                              e.stopPropagation();
+                              showTrackEditor(track.id);
+                            }}
                           >
                             {track.name}
                           </span>
@@ -3594,10 +3635,10 @@ export default function Playlist(props: {
                             title={
                               clip.kind === "audio"
                                 ? `${clipName(clip)} — audio clip: click to select, drag to move, drag an edge to trim, Alt+click to split.`
-                                : `${clipName(clip)} — click to select, drag to move, drag an edge to trim, Alt+click to split, double-click to edit in Steps.`
+                                : `${clipName(clip)} — click to select, drag to move, drag an edge to trim, Alt+click to split, double-click to edit in Steps or Piano.`
                             }
                             onMouseDown={(e) => onClipMouseDown(e, clip)}
-                            onDblClick={(e) => onClipDblClick(e, clip)}
+                            onDblClick={(e) => onClipDblClick(e, clip, track)}
                             onContextMenu={(e) => onClipContextMenu(e, clip)}
                           >
                             <span class="pl-clip-name">{clipName(clip)}</span>

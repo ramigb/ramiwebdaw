@@ -19,7 +19,15 @@ import {
   Show,
   type Accessor,
 } from "solid-js";
-import { FoldVertical, UnfoldVertical, ZoomIn, ZoomOut } from "lucide-solid";
+import {
+  Eraser,
+  FoldVertical,
+  MousePointer2,
+  Pencil,
+  UnfoldVertical,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-solid";
 import DiceBar, { slotOfPattern } from "./DiceBar";
 import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
@@ -153,13 +161,15 @@ const yForKey = (key: number) => (127 - key) * rowH();
 const keyAtY = (y: number) =>
   Math.max(0, Math.min(127, 127 - Math.floor(y / rowH())));
 
+type PianoTool = "select" | "pencil" | "erase";
+
 interface DragBase {
   startX: number;
   startY: number;
   moved: boolean;
 }
 type Drag =
-  | (DragBase & { kind: "empty"; shift: boolean })
+  | (DragBase & { kind: "empty"; shift: boolean; tool: "select" | "pencil" })
   | (DragBase & {
       kind: "move";
       orig: NoteView[];
@@ -196,6 +206,10 @@ export default function PianoRoll(props: {
   const [pattern, setPattern] = createSignal<PatternView | null>(null);
   const [error, setError] = createSignal<UiError | null>(null);
   const [snapIdx, setSnapIdx] = createSignal(2); // 1/16
+  // The active edit tool is view-local, like snap. Pencil keeps the
+  // original piano-roll behavior (click empty space to draw); Select
+  // never draws, and Erase removes notes with the left button too.
+  const [tool, setTool] = createSignal<PianoTool>("pencil");
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   // Gesture previews: field overrides applied on top of the mirror while
   // a drag is in flight; committed once, on release.
@@ -227,7 +241,7 @@ export default function PianoRoll(props: {
   const [hoverResizeId, setHoverResizeId] = createSignal<string | null>(null);
   const [hoverDrawTick, setHoverDrawTick] = createSignal<number | null>(null);
   const [cursorMode, setCursorMode] = createSignal<
-    "draw" | "move" | "dragging" | "resize"
+    "draw" | "select" | "erase" | "move" | "dragging" | "resize"
   >("draw");
   // The scroll viewport's width — the canvas always fills it, so the
   // grid never leaves dead space past the pattern's end.
@@ -245,6 +259,17 @@ export default function PianoRoll(props: {
   let scrollEl: HTMLDivElement | undefined;
   let rootEl: HTMLDivElement | undefined;
   let drag: Drag | null = null;
+
+  // Switching tools retires tool-specific hover feedback immediately;
+  // the next pointer move over the grid rebuilds it for the new tool.
+  createEffect(() => {
+    const t = tool();
+    if (t !== "pencil") setHoverDrawTick(null);
+    if (t === "erase") setHoverResizeId(null);
+    if (drag === null) {
+      setCursorMode(t === "pencil" ? "draw" : t === "erase" ? "erase" : "select");
+    }
+  });
 
   const openTarget = createMemo(() => openPatternTarget(props.context()));
   const patternId = () => openTarget().patternId;
@@ -789,7 +814,8 @@ export default function PianoRoll(props: {
 
   const onPointerDown = (e: PointerEvent) => {
     if ((e.button !== 0 && e.button !== 2) || pattern() === null) return;
-    if (e.button === 2 && readOnly()) return;
+    const erasePress = e.button === 2 || (e.button === 0 && tool() === "erase");
+    if (erasePress && readOnly()) return;
     e.preventDefault();
     rootEl?.focus();
     // Pointer capture keeps move/up events flowing off-canvas; jsdom's
@@ -801,7 +827,7 @@ export default function PianoRoll(props: {
     }
     const { x, y } = eventPos(e);
     const note = hitNote(x, y);
-    if (e.button === 2) {
+    if (erasePress) {
       const ids = new Set(note === null ? [] : [note.id]);
       drag = {
         kind: "erase",
@@ -816,7 +842,7 @@ export default function PianoRoll(props: {
       setHoverNoteId(null);
       setHoverResizeId(null);
       setHoverDrawTick(null);
-      setCursorMode("dragging");
+      setCursorMode("erase");
       return;
     }
     if (note !== null) {
@@ -861,6 +887,7 @@ export default function PianoRoll(props: {
     drag = {
       kind: "empty",
       shift: e.shiftKey,
+      tool: tool() === "select" ? "select" : "pencil",
       startX: x,
       startY: y,
       moved: false,
@@ -872,6 +899,13 @@ export default function PianoRoll(props: {
     setHoverKey(keyAtY(y));
     if (drag === null) {
       const note = hitNote(x, y);
+      if (tool() === "erase") {
+        setHoverNoteId(note?.id ?? null);
+        setHoverResizeId(null);
+        setHoverDrawTick(null);
+        setCursorMode("erase");
+        return;
+      }
       if (note !== null) {
         const resizing = onResizeEdge(note, x) && !e.shiftKey;
         setHoverNoteId(note.id);
@@ -881,9 +915,16 @@ export default function PianoRoll(props: {
       } else {
         setHoverNoteId(null);
         setHoverResizeId(null);
-        setCursorMode("draw");
+        const pencil = tool() === "pencil";
+        setCursorMode(pencil ? "draw" : "select");
         const len = patternLen();
-        if (x >= 0 && x < patternW() && len > 0 && !hitGhost(x, y)) {
+        if (
+          pencil &&
+          x >= 0 &&
+          x < patternW() &&
+          len > 0 &&
+          !hitGhost(x, y)
+        ) {
           const t = snapFloor(x / pxPerTick(), e.altKey);
           setHoverDrawTick(Math.max(0, Math.min(t, len - 1)));
         } else {
@@ -897,7 +938,7 @@ export default function PianoRoll(props: {
       setHoverNoteId(null);
       setHoverResizeId(null);
       setHoverDrawTick(null);
-      setCursorMode("dragging");
+      setCursorMode("erase");
       return;
     }
     setHoverDrawTick(null);
@@ -987,7 +1028,11 @@ export default function PianoRoll(props: {
       setMarquee(null);
       if (!commit) return;
       if (!hadMarquee) {
-        if (!hitGhost(pos.x, pos.y)) addNoteAt(pos.x, pos.y, e.altKey);
+        if (d.tool === "pencil" && !hitGhost(pos.x, pos.y)) {
+          addNoteAt(pos.x, pos.y, e.altKey);
+        } else if (d.tool === "select" && !shift) {
+          setSelected(new Set<string>());
+        }
       } else if (!shift) {
         // Live marquee already replaced the selection during the drag.
       }
@@ -1039,7 +1084,9 @@ export default function PianoRoll(props: {
     setHoverNoteId(null);
     setHoverResizeId(null);
     setHoverDrawTick(null);
-    setCursorMode("draw");
+    setCursorMode(
+      tool() === "pencil" ? "draw" : tool() === "erase" ? "erase" : "select",
+    );
   };
 
   /** Right-click erase gestures commit on pointerup; the native menu stays closed. */
@@ -1156,6 +1203,27 @@ export default function PianoRoll(props: {
   const onVelPointerCancel = (e: PointerEvent) => finishVelGesture(e, false);
 
   const onKeyDown = (e: KeyboardEvent) => {
+    const typing =
+      e.target instanceof HTMLElement &&
+      e.target.closest("input, select, textarea, [contenteditable='true']") !== null;
+    if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === "v") {
+        e.preventDefault();
+        setTool("select");
+        return;
+      }
+      if (key === "p") {
+        e.preventDefault();
+        setTool("pencil");
+        return;
+      }
+      if (key === "e") {
+        e.preventDefault();
+        setTool("erase");
+        return;
+      }
+    }
     if (
       (e.key === "Delete" || e.key === "Backspace") &&
       !e.ctrlKey &&
@@ -1560,6 +1628,41 @@ export default function PianoRoll(props: {
           <span class="piano-title" data-testid="piano-pattern-name">
             {pattern()?.name}
           </span>
+          <span class="piano-tools" role="group" aria-label="Piano tools">
+            <button
+              type="button"
+              class="icon-btn"
+              data-testid="piano-tool-select"
+              aria-label="Select notes"
+              aria-pressed={tool() === "select"}
+              title="Select tool (V): click notes to select them, drag empty space to marquee-select, drag notes to move them. Clicking empty space never draws."
+              onClick={() => setTool("select")}
+            >
+              <MousePointer2 />
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              data-testid="piano-tool-pencil"
+              aria-label="Draw notes"
+              aria-pressed={tool() === "pencil"}
+              title="Pencil tool (P): click empty space to draw a note; drag empty space to marquee-select. Drag notes to move them and drag their right edge to resize."
+              onClick={() => setTool("pencil")}
+            >
+              <Pencil />
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              data-testid="piano-tool-erase"
+              aria-label="Erase notes"
+              aria-pressed={tool() === "erase"}
+              title="Eraser tool (E): click a note to remove it, or drag across notes to erase them in one undo step. Right-click erases in every tool."
+              onClick={() => setTool("erase")}
+            >
+              <Eraser />
+            </button>
+          </span>
           <label class="piano-field">
             Snap
             <select
@@ -1740,7 +1843,7 @@ export default function PianoRoll(props: {
             }}
             class="piano-scroll"
             data-testid="piano-scroll"
-            title="Click empty space to draw a note; right-click a note to remove it, or hold right-click and drag over notes to erase them; drag a note to move it, drag its right edge to resize, drag empty space to marquee-select. Delete removes, Ctrl+D duplicates."
+            title="Use the toolbar tools: Select moves and marquee-selects without drawing, Pencil draws on empty-space clicks, Eraser removes notes. In Select and Pencil, drag a note to move it and its right edge to resize; right-click erases in every tool. Delete removes, Ctrl+D duplicates."
             style={{ position: "relative" }}
             onScroll={() => {
               // The ruler and velocity lane track the grid's horizontal
@@ -1763,6 +1866,7 @@ export default function PianoRoll(props: {
               ref={canvasEl}
               class={`cursor-${cursorMode()}`}
               data-testid="piano-canvas"
+              data-tool={tool()}
               data-cursor={cursorMode()}
               width={gridW()}
               height={gridH()}
@@ -1783,7 +1887,15 @@ export default function PianoRoll(props: {
                 setHoverNoteId(null);
                 setHoverResizeId(null);
                 setHoverDrawTick(null);
-                if (drag === null) setCursorMode("draw");
+                if (drag === null) {
+                  setCursorMode(
+                    tool() === "pencil"
+                      ? "draw"
+                      : tool() === "erase"
+                        ? "erase"
+                        : "select",
+                  );
+                }
               }}
             />
             <Show when={playPos() !== null}>
