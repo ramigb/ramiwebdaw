@@ -1115,6 +1115,105 @@ fn resynth_process_never_allocates() {
     drop(audio);
 }
 
+#[test]
+fn performed_plugin_note_reaches_the_processor_without_allocating() {
+    use rdaw_core::PluginRef;
+    use rdaw_engine::{PluginClock, PluginNote, PluginProcessor};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug, Default)]
+    struct Recorder(AtomicUsize);
+
+    impl PluginProcessor for Recorder {
+        fn process(&self, _: &mut [f32], notes: &[PluginNote<'_>], _: bool, _: PluginClock) {
+            for note in notes {
+                if let Some(gestures) = note.gestures {
+                    assert_eq!(gestures.controls(0.0).0, Some(-100.0));
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    let mut core = Core::new();
+    let track = core.project().tracks[0].id.clone();
+    let origin = user();
+    let p = core
+        .dispatch(
+            Command::CreatePattern {
+                track: track.clone(),
+                name: None,
+                length_ticks: None,
+            },
+            origin.clone(),
+        )
+        .unwrap()
+        .value;
+    let pattern = p["pattern_id"].as_str().unwrap();
+    core.dispatch(
+        Command::AddNotes {
+            pattern: pattern.into(),
+            notes: vec![NewNote {
+                key: 60,
+                start: 0,
+                len: STEP_TICKS,
+                vel: Some(1.0),
+                detune: None,
+            }],
+        },
+        origin.clone(),
+    )
+    .unwrap();
+    core.dispatch(
+        serde_json::from_value(serde_json::json!({
+            "cmd":"add_pattern_clip","args":{"track":track,"pattern":pattern,"start":0}
+        }))
+        .unwrap(),
+        origin,
+    )
+    .unwrap();
+    let mut project = core.project();
+    project.tracks[0].kind = TrackKind::Instrument {
+        instrument: Instrument::Plugin {
+            plugin: PluginRef::default(),
+            params: Default::default(),
+        },
+    };
+    let p = project.patterns.get_mut(pattern).unwrap();
+    p.performance.on = true;
+    p.performance
+        .notes
+        .insert(p.notes[0].id.clone(), gestures());
+
+    let rec = Arc::new(Recorder::default());
+    let mut ep = rdaw_engine::compile(&project, SR);
+    ep.attach_plugins(
+        &project,
+        &[(track.clone(), rec.clone() as Arc<dyn PluginProcessor>)].into(),
+    );
+    let mut engine = Engine::new(SR);
+    engine.set_project(Arc::new(ep));
+    engine.play();
+    let mut out = [0.0; 512];
+    reset_violation_count();
+    assert_no_alloc(|| engine.process(&mut out));
+    assert_eq!(violation_count(), 0);
+    assert_eq!(rec.0.load(Ordering::Relaxed), 1);
+
+    // Flat keeps the stored gesture but the engine gives the plugin an ordinary note.
+    project.patterns.get_mut(pattern).unwrap().performance.on = false;
+    let mut ep = rdaw_engine::compile(&project, SR);
+    ep.attach_plugins(
+        &project,
+        &[(track, rec.clone() as Arc<dyn PluginProcessor>)].into(),
+    );
+    engine.set_project(Arc::new(ep));
+    engine.set_playhead(0);
+    assert_no_alloc(|| engine.process(&mut out));
+    assert_eq!(violation_count(), 0);
+    assert_eq!(rec.0.load(Ordering::Relaxed), 1);
+}
+
 /// Guard sanity check: the disabler is live, so an allocation inside
 /// `assert_no_alloc` IS counted.
 #[test]

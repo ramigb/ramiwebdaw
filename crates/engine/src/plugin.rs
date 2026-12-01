@@ -5,7 +5,7 @@ use std::fmt::Debug;
 
 /// One note starting inside the current block.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct PluginNote {
+pub struct PluginNote<'a> {
     /// Frames into the block.
     pub offset: u32,
     /// Note length in frames. The processor sends its own note-off, so
@@ -15,6 +15,8 @@ pub struct PluginNote {
     pub key: u8,
     /// Velocity 0–1.
     pub vel: f32,
+    /// Borrowed for this block. Copy into voice state to sustain across project swaps.
+    pub gestures: Option<&'a crate::perform::Gestures>,
 }
 
 /// Transport facts for one block.
@@ -34,5 +36,5 @@ pub trait PluginProcessor: Debug + Send + Sync {
     /// in place. `panic` first silences every sounding note. Must not
     /// block or allocate; when the plugin is busy elsewhere it leaves
     /// `buf` as it is.
-    fn process(&self, buf: &mut [f32], notes: &[PluginNote], panic: bool, clock: PluginClock);
+    fn process(&self, buf: &mut [f32], notes: &[PluginNote<'_>], panic: bool, clock: PluginClock);
 }

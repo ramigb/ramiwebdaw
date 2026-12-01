@@ -1,7 +1,7 @@
 # Task: VST3 plugins follow the performance (bends, vibrato, expression)
 
 - **Agent:** Codex · **Branch:** `codex/player-plugins` from `claude/player-2` · **Folder:** `../ramiwebdaw-codex-player-plugins`
-- **Status:** open
+- **Status:** review
 
 ## Why
 An agent can "perform" notes (`set_performance`): bends, vibrato and swells over the written notes. GM, Synth, Osmium and

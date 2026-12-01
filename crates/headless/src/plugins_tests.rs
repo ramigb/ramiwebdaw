@@ -92,7 +92,7 @@ impl HostedPlugin for Fake {
     fn open_window(&self) -> Result<(), String> {
         Err("no window".into())
     }
-    fn audition(&self, _: PluginNote) {}
+    fn audition(&self, _: PluginNote<'static>) {}
 }
 
 #[derive(Default)]
