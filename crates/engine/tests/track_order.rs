@@ -98,6 +98,7 @@ fn project_with(n_tracks: u32, sounding: &[u32], order: Option<Vec<u32>>) -> Eng
         metronome_accent_click: 0,
         monitors: Vec::new(),
         mixer,
+        synth_track_patches: vec![None; n_tracks as usize],
     }
 }
 

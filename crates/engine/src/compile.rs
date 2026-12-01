@@ -434,6 +434,62 @@ pub struct BusStrip {
     pub lanes: Vec<AutoLane>,
 }
 
+/// One runtime-only parameter move on the live engine.
+///
+/// These are the values the UI sends while a fader/knob is still being
+/// dragged. They mutate only the live graph — never the compiled project
+/// handed back by a later project swap — and use the same native units as
+/// the document (`volume_db`/send level in dB, pan −1–1, native effect
+/// and synth param units). Indices are resolved on the control thread
+/// against the currently compiled project so the audio thread performs
+/// only fixed-capacity writes.
+#[derive(Debug, Clone, Copy)]
+pub enum LiveParam {
+    /// Strip fader value in dB.
+    StripVolume {
+        /// Compiled mixer bus index.
+        bus: u32,
+        /// Volume in dB.
+        value: f64,
+    },
+    /// Strip pan value, −1 left … 1 right.
+    StripPan {
+        /// Compiled mixer bus index.
+        bus: u32,
+        /// Pan, −1–1.
+        value: f64,
+    },
+    /// Send level in dB.
+    Send {
+        /// Source strip's compiled mixer bus index.
+        bus: u32,
+        /// Position in the strip's compiled send list.
+        send: u32,
+        /// Send level in dB.
+        value: f64,
+    },
+    /// Static built-in effect param value.
+    EffectParam {
+        /// Compiled mixer bus index.
+        bus: u32,
+        /// Position in the strip's compiled effect chain.
+        slot: u32,
+        /// Position in `effect_params(slot.kind)`.
+        param: u32,
+        /// Native effect param value.
+        value: f64,
+    },
+    /// Synth param value for one compiled synth track.
+    SynthParam {
+        /// Compiled synth patch index.
+        patch: u32,
+        /// Which patch field the value drives.
+        field: SynthField,
+        /// Native synth param value.
+        value: f64,
+    },
+}
+
 /// One compiled automation lane: a `Track::automation` breakpoint
 /// curve with its [`AutomationTarget`] resolved to plain indices — a
 /// send's position inside [`BusStrip::sends`], an effect's slot index
@@ -710,7 +766,7 @@ impl SynthField {
 /// A [`SYNTH_PARAMS`](rdaw_core::SYNTH_PARAMS) id → its
 /// [`SynthField`]; `None` for an id the registry does not know —
 /// the lane is dropped, never a panic.
-fn synth_field(param: &str) -> Option<SynthField> {
+pub fn synth_field(param: &str) -> Option<SynthField> {
     Some(match param {
         "wave" => SynthField::Wave,
         "gain_db" => SynthField::GainDb,
@@ -886,6 +942,12 @@ pub struct EngineProject {
     /// (index = track index — every event's `bus` tag), one per
     /// `project.returns` entry, and the master strip last.
     pub mixer: Mixer,
+    /// Track index → live synth patch index for tracks whose instrument
+    /// is a compiled [`crate::synth::Synth`]. `None` for audio tracks,
+    /// sample-based instruments, plugins, resynths and tracks skipped
+    /// by mute/solo. Lets the control thread resolve an
+    /// instrument-param preview without recompiling the project.
+    pub synth_track_patches: Vec<Option<u32>>,
 }
 
 impl EngineProject {
@@ -1515,6 +1577,7 @@ pub fn compile_with_audio(
         metronome_accent_click: 0,
         monitors: Vec::new(),
         mixer: Mixer::default(),
+        synth_track_patches: vec![None; project.tracks.len()],
     };
     // Ticks → frames with the same rounding every event uses, so the
     // wrap lands on exactly `round(end * spt)`. A loop with `end <=
@@ -1917,6 +1980,7 @@ pub fn compile_with_audio(
             Instrument::Synth { params } => {
                 let patch = ep.synth_patches.len() as u32;
                 ep.synth_patches.push(synth_patch(params, sample_rate));
+                ep.synth_track_patches[track_index] = Some(patch);
                 synth_patch_of.insert(track_index as u32, patch);
                 (patch, false)
             }

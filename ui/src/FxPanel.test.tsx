@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { FakeTransport } from "./transport/fake";
 import type { Command } from "./transport";
@@ -85,6 +85,66 @@ describe("tabbed detail strip and FX inspector", () => {
     // Switching back to FX tab restores Compressor inspector.
     fireEvent.click(getByTestId("detail-tab-fx"));
     await waitFor(() => getByTestId(`fx-inspector-${comp}`));
+  });
+
+  it("an EQ knob drag previews through preview_param and commits once", async () => {
+    const transport = new FakeTransport();
+    const { track_id } = await dispatch(transport, {
+      cmd: "add_track",
+      args: { kind: "instrument", name: "Keys" },
+    });
+    const track = track_id as string;
+    const { effect_id } = await dispatch(transport, {
+      cmd: "add_effect",
+      args: { track, kind: "eq" },
+    });
+    const eq = effect_id as string;
+
+    const { getByTestId } = render(() => <App transport={transport} />);
+    await dispatch(transport, { cmd: "show", args: { view: "mixer" } });
+    await waitFor(() => getByTestId("mixer"));
+    fireEvent.click(getByTestId(`fx-edit-${eq}`));
+    const knob = (await waitFor(() =>
+      getByTestId(`fx-param-${eq}-hpf_hz`),
+    )) as HTMLInputElement;
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.input(knob, { target: { value: "120" } });
+    fireEvent.input(knob, { target: { value: "180" } });
+    const previews = spy.mock.calls.filter(
+      ([c]) => (c as { cmd?: string }).cmd === "preview_param",
+    );
+    expect(previews.length).toBeGreaterThan(0);
+    expect(previews[0][0]).toEqual({
+      cmd: "preview_param",
+      args: {
+        target: {
+          kind: "effect_param",
+          track,
+          effect: eq,
+          param: "hpf_hz",
+        },
+        value: 120,
+      },
+    });
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "set_effect_param",
+      ),
+    ).toHaveLength(0);
+
+    fireEvent.change(knob, { target: { value: "180" } });
+    // Held through the command round-trip instead of bouncing back to the
+    // stale mirrored hpf_hz value first.
+    expect(knob.value).toBe("180");
+    expect(knob.closest(".knob-control")?.textContent).toContain("180 Hz");
+    await waitFor(() =>
+      expect(
+        spy.mock.calls.filter(
+          ([c]) => (c as { cmd?: string }).cmd === "set_effect_param",
+        ),
+      ).toHaveLength(1),
+    );
   });
 
   it("shows quick-pick FX pills when opening the FX tab with no FX selected", async () => {

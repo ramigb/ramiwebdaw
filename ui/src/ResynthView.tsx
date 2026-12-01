@@ -10,6 +10,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Transport } from "./transport";
 import { uiError, type UiError } from "./uiError";
+import { createCommitHold } from "./commitHold";
 
 export interface ResynthPartialView {
   freq_ratio: number;
@@ -49,19 +50,21 @@ export function ResynthView(props: {
 
   // Local gesture previews (committed once on release).
   const [draftGains, setDraftGains] = createSignal<Record<number, number> | null>(null);
-  const [draftBrightness, setDraftBrightness] = createSignal<number | null>(null);
-  const [draftDecay, setDraftDecay] = createSignal<number | null>(null);
-  const [draftFreeze, setDraftFreeze] = createSignal<number | null>(null);
-  const [draftMorph, setDraftMorph] = createSignal<number | null>(null);
+  const brightnessHold = createCommitHold(() => props.model.brightness);
+  const decayHold = createCommitHold(() => props.model.decay_stretch);
+  const freezeHold = createCommitHold(
+    () => props.model.freeze_sec ?? props.model.duration_sec * 0.25,
+  );
+  const morphHold = createCommitHold(() => props.model.morph_amount);
   const [morphing, setMorphing] = createSignal(false);
 
   let painting = false;
 
-  const currentBrightness = () => draftBrightness() ?? props.model.brightness;
-  const currentDecay = () => draftDecay() ?? props.model.decay_stretch;
+  const currentBrightness = () => brightnessHold.draft() ?? props.model.brightness;
+  const currentDecay = () => decayHold.draft() ?? props.model.decay_stretch;
   const currentFreeze = () =>
-    draftFreeze() ?? props.model.freeze_sec ?? props.model.duration_sec * 0.25;
-  const currentMorph = () => draftMorph() ?? props.model.morph_amount;
+    freezeHold.draft() ?? props.model.freeze_sec ?? props.model.duration_sec * 0.25;
+  const currentMorph = () => morphHold.draft() ?? props.model.morph_amount;
 
   const partialGain = (i: number): number => {
     const dg = draftGains();
@@ -252,12 +255,11 @@ export function ResynthView(props: {
           data-testid="resynth-brightness"
           disabled={props.readOnly}
           value={currentBrightness()}
-          onInput={(e) => setDraftBrightness(Number(e.currentTarget.value))}
+          onInput={(e) => brightnessHold.preview(Number(e.currentTarget.value))}
           onChange={(e) => {
             const v = Number(e.currentTarget.value);
-            void commitSculpt({ brightness: v }, "set resynth brightness").finally(
-              () => setDraftBrightness(null),
-            );
+            if (!brightnessHold.commit(v)) return;
+            void commitSculpt({ brightness: v }, "set resynth brightness");
           }}
         />
         <span style={{ "font-variant-numeric": "tabular-nums", "min-width": "44px" }}>
@@ -276,13 +278,14 @@ export function ResynthView(props: {
           data-testid="resynth-decay"
           disabled={props.readOnly}
           value={currentDecay()}
-          onInput={(e) => setDraftDecay(Number(e.currentTarget.value))}
+          onInput={(e) => decayHold.preview(Number(e.currentTarget.value))}
           onChange={(e) => {
             const v = Number(e.currentTarget.value);
+            if (!decayHold.commit(v)) return;
             void commitSculpt(
               { decay_stretch: v },
               "set resynth decay stretch",
-            ).finally(() => setDraftDecay(null));
+            );
           }}
         />
         <span style={{ "font-variant-numeric": "tabular-nums", "min-width": "38px" }}>
@@ -320,13 +323,14 @@ export function ResynthView(props: {
             disabled={props.readOnly}
             title="Time position in seconds to hold frozen."
             value={currentFreeze()}
-            onInput={(e) => setDraftFreeze(Number(e.currentTarget.value))}
+            onInput={(e) => freezeHold.preview(Number(e.currentTarget.value))}
             onChange={(e) => {
               const v = Number(e.currentTarget.value);
+              if (!freezeHold.commit(v)) return;
               void commitSculpt(
                 { freeze_sec: v },
                 "set resynth freeze time",
-              ).finally(() => setDraftFreeze(null));
+              );
             }}
           />
           <span style={{ "font-variant-numeric": "tabular-nums" }}>
@@ -366,13 +370,14 @@ export function ResynthView(props: {
           disabled={props.readOnly || props.model.morph_target === null}
           title="Blend between this note model (0%) and the morph target (100%)."
           value={currentMorph()}
-          onInput={(e) => setDraftMorph(Number(e.currentTarget.value))}
+          onInput={(e) => morphHold.preview(Number(e.currentTarget.value))}
           onChange={(e) => {
             const v = Number(e.currentTarget.value);
+            if (!morphHold.commit(v)) return;
             void commitSculpt(
               { morph_amount: v },
               "set resynth morph amount",
-            ).finally(() => setDraftMorph(null));
+            );
           }}
         />
         <span style={{ "font-variant-numeric": "tabular-nums", "min-width": "36px" }}>

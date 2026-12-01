@@ -112,14 +112,30 @@ describe("instrument panel", () => {
     const slider = await waitFor(() => getByTestId("param-cutoff_hz"));
     const spy = vi.spyOn(transport, "dispatch");
 
-    // The drag itself never dispatches — only the release commits.
+    // The drag itself never commits — only the release does — but the
+    // runtime-only preview command reaches the engine fast path.
     fireEvent.input(slider, { target: { value: "1000" } });
     fireEvent.input(slider, { target: { value: "1500" } });
     fireEvent.input(slider, { target: { value: "1200" } });
     await new Promise((r) => setTimeout(r, 0));
     expect(paramCalls(spy)).toHaveLength(0);
+    const previews = spy.mock.calls.filter(
+      ([c]) => (c as { cmd?: string }).cmd === "preview_param",
+    );
+    expect(previews.length).toBeGreaterThan(0);
+    expect(previews[0][0]).toEqual({
+      cmd: "preview_param",
+      args: {
+        target: { kind: "instrument_param", track: trackId, param: "cutoff_hz" },
+        value: 1000,
+      },
+    });
 
     fireEvent.change(slider, { target: { value: "1200" } });
+    // The release value must not flash back to the stale mirrored cutoff
+    // while the commit is in flight.
+    expect((slider as HTMLInputElement).value).toBe("1200");
+    expect(slider.closest(".knob-control")?.textContent).toContain("1200");
     await waitFor(() => expect(paramCalls(spy)).toHaveLength(1));
     expect(paramCalls(spy)[0][0]).toEqual({
       cmd: "set_instrument_param",
@@ -385,6 +401,8 @@ describe("instrument panel", () => {
     expect(updatePadCalls(spy)).toHaveLength(0);
 
     fireEvent.change(slider, { target: { value: "-3" } });
+    expect((slider as HTMLInputElement).value).toBe("-3");
+    expect(slider.closest(".knob-control")?.textContent).toContain("-3");
     await waitFor(() => expect(updatePadCalls(spy)).toHaveLength(1));
     expect(updatePadCalls(spy)[0][0]).toEqual({
       cmd: "update_pad",

@@ -301,6 +301,15 @@ describe("Piano view", () => {
     pointer(canvas, "pointermove", { clientX: 45, clientY: y });
     pointer(canvas, "pointerup", { clientX: 45, clientY: y });
 
+    // No rubbery bounce-back: the released position stays on screen while
+    // the commit round-trip catches up (previously the stale mirror flashed
+    // the note back at tick 0 for a fraction of a second).
+    expect(
+      noteLis(getByTestId("piano-roll")).find(
+        (n) => n.id === noteId.note_ids[0],
+      )?.start,
+    ).toBe(240);
+
     await waitFor(() => expect(calls(spy, "update_notes")).toHaveLength(1));
     expect(calls(spy, "update_notes")[0].args).toEqual({
       pattern: patternId,

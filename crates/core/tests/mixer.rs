@@ -13,7 +13,8 @@
 
 use loro::{Container, LoroMap, LoroMovableList, LoroValue, ValueOrContainer};
 use rdaw_core::{
-    Command, Core, EffectKind, Origin, ProjectDoc, Query, Strip, MASTER_LIMITER_CEILING_DB,
+    Command, Core, EffectKind, Origin, PreviewParamTarget, ProjectDoc, Query, Strip,
+    MASTER_LIMITER_CEILING_DB,
 };
 use serde_json::{json, Value};
 
@@ -112,6 +113,50 @@ fn context_shows_strip_returns_and_master() {
         p["master"]["fx"][0]["params"]["ceiling_db"],
         json!(MASTER_LIMITER_CEILING_DB)
     );
+}
+
+#[test]
+fn preview_param_validates_without_writing_the_doc() {
+    let mut core = Core::new_empty();
+    let added = dispatch(
+        &mut core,
+        Command::AddTrack {
+            kind: "audio".to_string(),
+            instrument_preset: None,
+            name: None,
+            index: None,
+        },
+    );
+    let track = added["track_id"].as_str().expect("track_id").to_string();
+
+    let ok = core
+        .dispatch(
+            Command::PreviewParam {
+                target: PreviewParamTarget::TrackVolume {
+                    track: track.clone(),
+                },
+                value: -12.0,
+            },
+            user(),
+        )
+        .expect("preview validates like set_track_volume");
+    assert!(!ok.changed, "a preview must never report a document change");
+    assert_eq!(
+        core.project().tracks[0].strip.volume_db,
+        0.0,
+        "the document strip keeps its committed value"
+    );
+
+    let err = core
+        .dispatch(
+            Command::PreviewParam {
+                target: PreviewParamTarget::TrackVolume { track },
+                value: 42.0,
+            },
+            user(),
+        )
+        .expect_err("preview uses the committed setter's range validation");
+    assert_eq!(err.code.as_str(), "invalid_args");
 }
 
 #[test]

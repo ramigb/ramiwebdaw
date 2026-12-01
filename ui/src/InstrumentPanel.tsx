@@ -44,6 +44,8 @@ import { effectivePad, padLabel, setPadPick } from "./padSelection";
 import { pickPaths } from "./pickPath";
 import { noteName } from "./keyboard";
 import { actionForCmd, DispatchError, uiError, type UiError } from "./uiError";
+import { createLivePreview } from "./livePreview";
+import { createCommitHold } from "./commitHold";
 import { ChevronDown, ChevronRight, FileUp, Square, Trash2 } from "lucide-solid";
 import "./steps.css";
 
@@ -464,21 +466,35 @@ function ParamSlider(props: {
   value: () => number;
   onError: (err: UiError | null) => void;
 }) {
-  // `draft` is the gesture preview; `committed` dedupes the
-  // pointerup + change pair that ends one gesture.
-  const [draft, setDraft] = createSignal<number | null>(null);
-  let committed = Number.NaN;
-  const shown = () => draft() ?? props.value();
+  // The gesture/commit overlay survives pointerup until the mirrored
+  // instrument param proves the release commit landed (no bounce-back).
+  const hold = createCommitHold(props.value);
+  const livePreview = createLivePreview(props.transport);
+  onCleanup(() => livePreview.cancel());
+  const shown = () => hold.draft() ?? props.value();
+
+  const previewValue = (raw: number) => {
+    const tid = props.trackId();
+    if (tid === undefined || !Number.isFinite(raw)) return;
+    const v = props.desc.kind === "int" ? Math.round(raw) : raw;
+    livePreview.send({
+      cmd: "preview_param",
+      args: {
+        target: { kind: "instrument_param", track: tid, param: props.desc.name },
+        value: v,
+      },
+    });
+  };
 
   const commitValue = (raw: number) => {
     const v = props.desc.kind === "int" ? Math.round(raw) : raw;
-    setDraft(null);
-    if (!Number.isFinite(v) || v === props.value() || v === committed) {
+    const tid = props.trackId();
+    if (tid === undefined) {
+      hold.cancel();
       return;
     }
-    const tid = props.trackId();
-    if (tid === undefined) return;
-    committed = v;
+    if (!hold.commit(v)) return;
+    livePreview.cancel();
     props.transport
       .dispatch({
         cmd: "set_instrument_param",
@@ -513,13 +529,14 @@ function ParamSlider(props: {
       title={`${label()}: drag up/down to preview; releasing commits it to the instrument. Middle-click resets it.`}
       defaultValue={typeof props.desc.default === "number" ? props.desc.default : undefined}
       onPreview={(v) => {
-        if (draft() === null) committed = Number.NaN;
-        setDraft(v);
+        hold.preview(v);
+        previewValue(v);
       }}
       onCommit={commitValue}
       onRangeInput={(e) => {
-        if (draft() === null) committed = Number.NaN;
-        setDraft(Number(e.currentTarget.value));
+        const v = Number(e.currentTarget.value);
+        hold.preview(v);
+        previewValue(v);
       }}
       onRangeChange={(e) => commit(e.currentTarget)}
       onRangePointerUp={(e) => commit(e.currentTarget)}
@@ -593,23 +610,20 @@ function PadSlider(props: {
   readOnly: () => boolean;
   onError: (err: UiError | null) => void;
 }) {
-  // `draft` is the gesture preview; `committed` dedupes the
-  // pointerup + change pair that ends one gesture.
-  const [draft, setDraft] = createSignal<number | null>(null);
-  let committed = Number.NaN;
-  const shown = () => draft() ?? props.value();
+  // Like instrument params, the release value stays visible until the
+  // mirrored pad catches up instead of flashing the pre-drag value.
+  const hold = createCommitHold(props.value);
+  const shown = () => hold.draft() ?? props.value();
 
   const commitValue = (raw: number) => {
     const v = props.desc.kind === "int" ? Math.round(raw) : raw;
-    setDraft(null);
-    if (props.readOnly()) return;
-    if (!Number.isFinite(v) || v === props.value() || v === committed) {
-      return;
-    }
     const tid = props.trackId();
     const pid = props.padId();
-    if (tid === undefined || pid === undefined) return;
-    committed = v;
+    if (props.readOnly() || tid === undefined || pid === undefined) {
+      hold.cancel();
+      return;
+    }
+    if (!hold.commit(v)) return;
     props.transport
       .dispatch({
         cmd: "update_pad",
@@ -640,17 +654,12 @@ function PadSlider(props: {
       disabled={props.readOnly()}
       title={`${label()}: drag up/down to preview; releasing commits it to the pad. Middle-click resets it.`}
       defaultValue={typeof props.desc.default === "number" ? props.desc.default : undefined}
-      onPreview={(v) => {
-        if (draft() === null) committed = Number.NaN;
-        setDraft(v);
-      }}
+      onPreview={(v) => hold.preview(v)}
       onCommit={commitValue}
-      onRangeInput={(e) => {
-        if (draft() === null) committed = Number.NaN;
-        setDraft(Number(e.currentTarget.value));
-      }}
+      onRangeInput={(e) => hold.preview(Number(e.currentTarget.value))}
       onRangeChange={(e) => commit(e.currentTarget)}
       onRangePointerUp={(e) => commit(e.currentTarget)}
+      onRangePointerCancel={() => hold.cancel()}
     />
   );
 }

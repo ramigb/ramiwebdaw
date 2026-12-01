@@ -31,9 +31,9 @@ pub mod cpal_out;
 
 pub use audio_file::{decode_mono, decode_mono_prefix};
 pub use compile::{
-    compile, compile_with_audio, AudioBuffers, AutoLane, AutoTarget, BusStrip, EngineProject,
-    Event, FadeCurve, FxSlot, LoopFrames, Mixer, MonitorTrack, Send, SynthEvent, SynthField,
-    SynthPatch, DIRECT_BUS, MIX_CHUNK_FRAMES,
+    compile, compile_with_audio, synth_field, AudioBuffers, AutoLane, AutoTarget, BusStrip,
+    EngineProject, Event, FadeCurve, FxSlot, LiveParam, LoopFrames, Mixer, MonitorTrack, Send,
+    SynthEvent, SynthField, SynthPatch, DIRECT_BUS, MIX_CHUNK_FRAMES,
 };
 pub use engine::{
     render_offline, render_offline_stems, render_offline_with_switch, Engine, LiveGraph,

@@ -153,6 +153,14 @@ const yForKey = (key: number) => (127 - key) * rowH();
 const keyAtY = (y: number) =>
   Math.max(0, Math.min(127, 127 - Math.floor(y / rowH())));
 
+type NotePreview = {
+  key?: number;
+  start?: number;
+  len?: number;
+  vel?: number;
+};
+type PreviewMap = Record<string, NotePreview>;
+
 interface DragBase {
   startX: number;
   startY: number;
@@ -199,9 +207,7 @@ export default function PianoRoll(props: {
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   // Gesture previews: field overrides applied on top of the mirror while
   // a drag is in flight; committed once, on release.
-  const [preview, setPreview] = createSignal<
-    Record<string, { key?: number; start?: number; len?: number; vel?: number }>
-  >({});
+  const [preview, setPreview] = createSignal<PreviewMap>({});
   const [erasePreview, setErasePreview] = createSignal<ReadonlySet<string>>(
     new Set(),
   );
@@ -261,6 +267,64 @@ export default function PianoRoll(props: {
         (t) => t.id === openTarget().trackId && t.kind?.type === "instrument",
       );
 
+  // A committed gesture keeps its overlay until the mirrored pattern
+  // proves it landed. Clearing on pointerup instead re-renders the stale
+  // mirror for one round-trip — the visible "bounce back" — so the
+  // release position is held here and dropped only after get_pattern
+  // returns the committed values (with a timeout as the failure fallback).
+  let committedPreview: PreviewMap | null = null;
+  let committedPreviewTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearCommittedPreview = () => {
+    committedPreview = null;
+    if (committedPreviewTimer !== undefined) {
+      clearTimeout(committedPreviewTimer);
+      committedPreviewTimer = undefined;
+    }
+  };
+
+  const dropCommittedPreview = () => {
+    clearCommittedPreview();
+    setPreview({});
+  };
+
+  const supersedeCommittedPreview = () => {
+    // A new drag starts from the overlay positions; once it moves, that
+    // gesture owns the preview and the older commit no longer needs to
+    // guard it.
+    clearCommittedPreview();
+  };
+
+  const holdCommittedPreview = (
+    updates: { id: string; key?: number; start?: number; len?: number; vel?: number }[],
+  ): PreviewMap => {
+    clearCommittedPreview();
+    committedPreview = Object.fromEntries(
+      updates.map((u) => {
+        const { id, ...fields } = u;
+        return [id, fields];
+      }),
+    );
+    committedPreviewTimer = setTimeout(dropCommittedPreview, 1200);
+    return committedPreview;
+  };
+
+  const reconcileCommittedPreview = (next: PatternView | null) => {
+    const pending = committedPreview;
+    if (pending === null) return;
+    const matches = Object.entries(pending).every(([id, f]) => {
+      const n = next?.notes.find((note) => note.id === id);
+      if (n === undefined) return false;
+      return (
+        (f.key === undefined || n.key === f.key) &&
+        (f.start === undefined || n.start === f.start) &&
+        (f.len === undefined || n.len === f.len) &&
+        (f.vel === undefined || n.vel === f.vel)
+      );
+    });
+    if (matches) dropCommittedPreview();
+  };
+
   // The mirrored pattern, re-queried on mount, id changes, every
   // transport change event, and after each dispatch below.
   let seq = 0;
@@ -279,6 +343,7 @@ export default function PianoRoll(props: {
           if (mine !== seq) return;
           const next = parsePattern(v);
           setPattern(next);
+          reconcileCommittedPreview(next);
           // Notes removed elsewhere drop out of the UI-local selection.
           const live = new Set((next?.notes ?? []).map((n) => n.id));
           setSelected((s) => new Set([...s].filter((id) => live.has(id))));
@@ -679,8 +744,12 @@ export default function PianoRoll(props: {
   const run = (
     cmd: Command,
     after?: (r: { ok: true; value: unknown }) => void,
+    failed?: () => void,
   ) => {
-    if (readOnly()) return;
+    if (readOnly()) {
+      failed?.();
+      return;
+    }
     props.transport.dispatch(cmd).then(
       (r) => {
         if (r.ok) {
@@ -689,9 +758,13 @@ export default function PianoRoll(props: {
           if (after) after(r);
         } else {
           setError(uiError(actionForCmd(cmd.cmd), r.error));
+          failed?.();
         }
       },
-      (e) => setError(uiError(actionForCmd(cmd.cmd), e)),
+      (e) => {
+        setError(uiError(actionForCmd(cmd.cmd), e));
+        failed?.();
+      },
     );
   };
 
@@ -733,10 +806,16 @@ export default function PianoRoll(props: {
       len?: number;
       vel?: number;
     }[],
-  ) => {
+    failed?: () => void,
+  ): boolean => {
     const pid = patternId();
-    if (pid === undefined || updates.length === 0) return;
-    run({ cmd: "update_notes", args: { pattern: pid, updates } });
+    if (pid === undefined || updates.length === 0) return false;
+    run(
+      { cmd: "update_notes", args: { pattern: pid, updates } },
+      undefined,
+      failed,
+    );
+    return true;
   };
 
   const removeSelected = () => {
@@ -940,6 +1019,7 @@ export default function PianoRoll(props: {
       }
       dTicks = Math.max(loT, Math.min(hiT, dTicks));
       dKey = Math.max(loK, Math.min(hiK, dKey));
+      supersedeCommittedPreview();
       setPreview(
         Object.fromEntries(
           drag.orig.map((o) => [
@@ -956,6 +1036,7 @@ export default function PianoRoll(props: {
     const rawLen = o.len + dx / pxPerTick();
     let newLen = snap(rawLen, e.altKey);
     newLen = Math.max(minLen(), Math.min(newLen, patternLen() - o.start));
+    supersedeCommittedPreview();
     setPreview({ [o.id]: { len: newLen } });
   };
 
@@ -994,8 +1075,11 @@ export default function PianoRoll(props: {
       return;
     }
     const pv = preview();
-    setPreview({});
     if (!commit || !d.moved) {
+      // A click inside the overlay of a just-released commit must not
+      // clear that overlay early; once this gesture itself moved, the
+      // pending commit was already superseded and this clears its own preview.
+      if (committedPreview === null) setPreview({});
       if (d.kind === "move" && !d.moved && d.pendingDeselect !== null) {
         const sel = new Set(selected());
         sel.delete(d.pendingDeselect);
@@ -1027,7 +1111,15 @@ export default function PianoRoll(props: {
         ? [changed]
         : [];
     });
-    commitUpdates(updates);
+    if (updates.length === 0) {
+      if (committedPreview === null) setPreview({});
+      return;
+    }
+    const held = holdCommittedPreview(updates);
+    const sent = commitUpdates(updates, () => {
+      if (committedPreview === held) dropCommittedPreview();
+    });
+    if (!sent && committedPreview === held) dropCommittedPreview();
   };
 
   const onPointerUp = (e: PointerEvent) => {
@@ -1124,6 +1216,7 @@ export default function PianoRoll(props: {
     if (!drag.moved && Math.abs(dy) < DRAG_PX) return;
     drag.moved = true;
     const dVel = -dy / VEL_H;
+    supersedeCommittedPreview();
     setPreview(
       Object.fromEntries(
         drag.orig.map((o) => [o.id, { vel: velFor(o.vel + dVel) }]),
@@ -1141,15 +1234,25 @@ export default function PianoRoll(props: {
       // no capture support in this environment
     }
     const pv = preview();
-    setPreview({});
-    if (!commit || !d.moved) return;
+    if (!commit || !d.moved) {
+      if (committedPreview === null) setPreview({});
+      return;
+    }
     const updates = d.orig.flatMap((o) => {
       const f = pv[o.id];
       return f?.vel !== undefined && f.vel !== o.vel
         ? [{ id: o.id, vel: f.vel }]
         : [];
     });
-    commitUpdates(updates);
+    if (updates.length === 0) {
+      if (committedPreview === null) setPreview({});
+      return;
+    }
+    const held = holdCommittedPreview(updates);
+    const sent = commitUpdates(updates, () => {
+      if (committedPreview === held) dropCommittedPreview();
+    });
+    if (!sent && committedPreview === held) dropCommittedPreview();
   };
 
   const onVelPointerUp = (e: PointerEvent) => finishVelGesture(e, true);

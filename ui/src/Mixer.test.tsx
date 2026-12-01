@@ -116,14 +116,31 @@ describe("mixer view", () => {
       spy.mock.calls.filter(
         ([c]) => (c as { cmd?: string }).cmd === "set_track_volume",
       );
+    const previews = () =>
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "preview_param",
+      );
 
     const fader = getByTestId(`strip-volume-${track}`) as HTMLInputElement;
     fireEvent.input(fader, { target: { value: String(dbToFader(-6)) } });
     fireEvent.input(fader, { target: { value: String(dbToFader(-12)) } });
-    // Preview only — nothing committed mid-gesture.
+    // Preview only — nothing committed mid-gesture, but the engine fast
+    // path hears the first throttled move immediately.
     expect(volumes()).toHaveLength(0);
+    expect(previews().length).toBeGreaterThan(0);
+    expect(previews()[0][0]).toEqual({
+      cmd: "preview_param",
+      args: {
+        target: { kind: "track_volume", track },
+        value: -6,
+      },
+    });
 
     fireEvent.pointerUp(fader);
+    // No rubber-band: the released value stays rendered while the command
+    // round-trip and mirror refresh catch up.
+    expect(Number(fader.value)).toBeCloseTo(dbToFader(-12), 5);
+    expect(getByTestId(`strip-${track}`).textContent).toContain("-12.0 dB");
     expect(volumes()).toHaveLength(1);
     expect(volumes()[0][0]).toEqual({
       cmd: "set_track_volume",
@@ -133,6 +150,34 @@ describe("mixer view", () => {
     await waitFor(() =>
       expect(getByTestId(`strip-${track}`).textContent).toContain("-12.0 dB"),
     );
+  });
+
+  it("a fast second gesture uses the in-flight commit as its baseline", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    const { getByTestId } = await renderMixer(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+    const volumes = () =>
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "set_track_volume",
+      );
+    const fader = getByTestId(`strip-volume-${track}`) as HTMLInputElement;
+
+    fireEvent.input(fader, { target: { value: String(dbToFader(-6)) } });
+    fireEvent.pointerUp(fader);
+    expect(volumes()).toHaveLength(1);
+
+    // Before the mirror can catch up, drag back to the original 0 dB. That
+    // still needs a second commit: the document is already on its way to -6,
+    // even though the stale mirror is what the control can currently read.
+    fireEvent.input(fader, { target: { value: String(dbToFader(0)) } });
+    fireEvent.pointerUp(fader);
+    expect(volumes()).toHaveLength(2);
+    expect(volumes()[1][0]).toEqual({
+      cmd: "set_track_volume",
+      args: { track, volume_db: 0 },
+    });
+    expect(Number(fader.value)).toBeCloseTo(dbToFader(0), 5);
   });
 
   it("tapered fader curve maps 0 to -inf and concentrates travel in -60..+6 dB", () => {

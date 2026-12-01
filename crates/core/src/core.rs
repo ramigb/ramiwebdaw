@@ -27,7 +27,8 @@ use serde_json::{json, Value};
 
 use crate::capture::{self, BeatHit, BeatLabel, HumNote};
 use crate::command::{
-    AutoSliceMethod, Command, NewNote, NoteUpdate, PartialGainEdit, Query, SecRange, TickRange,
+    AutoSliceMethod, Command, NewNote, NoteUpdate, PartialGainEdit, PreviewParamTarget, Query,
+    SecRange, TickRange,
 };
 use crate::conflict::{self, Conflict};
 use crate::dice;
@@ -1755,7 +1756,7 @@ impl Core {
                 track,
                 param,
                 value,
-            } => self.set_instrument_param(&track, &param, &value, &origin),
+            } => self.set_instrument_param(&track, &param, &value, &origin, true),
             Command::SetSliceMarkers {
                 track,
                 markers_sec,
@@ -1768,14 +1769,14 @@ impl Core {
             } => self.auto_slice(&track, method, sensitivity, count, &origin),
             Command::SlicerToKit { track } => self.slicer_to_kit(&track, &origin),
             Command::SetTrackVolume { track, volume_db } => {
-                self.set_track_volume(&track, volume_db, &origin)
+                self.set_track_volume(&track, volume_db, &origin, true)
             }
-            Command::SetTrackPan { track, pan } => self.set_track_pan(&track, pan, &origin),
+            Command::SetTrackPan { track, pan } => self.set_track_pan(&track, pan, &origin, true),
             Command::SetSend {
                 track,
                 return_id,
                 level_db,
-            } => self.set_send(&track, &return_id, level_db, &origin),
+            } => self.set_send(&track, &return_id, level_db, &origin, true),
             Command::AddReturn { name } => self.add_return(&name, &origin),
             Command::RemoveReturn { return_id } => self.remove_return(&return_id, &origin),
             Command::AddEffect {
@@ -1815,7 +1816,8 @@ impl Core {
                 effect,
                 param,
                 value,
-            } => self.set_effect_param(&track, &effect, &param, value, &origin),
+            } => self.set_effect_param(&track, &effect, &param, value, &origin, true),
+            Command::PreviewParam { target, value } => self.preview_param(&target, value, &origin),
             Command::SetPandoraCode {
                 track,
                 effect,
@@ -5679,6 +5681,37 @@ impl Core {
         self.set_audio_track_flag(track, "monitor", monitor, origin)
     }
 
+    /// `preview_param`: validates a continuous-gesture value against the
+    /// exact rules of its committed setter, then stops before the write.
+    /// The host owns the runtime-only engine application; the document
+    /// never records these intermediate values.
+    fn preview_param(
+        &mut self,
+        target: &PreviewParamTarget,
+        value: f64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        match target {
+            PreviewParamTarget::TrackVolume { track } => {
+                self.set_track_volume(track, value, origin, false)
+            }
+            PreviewParamTarget::TrackPan { track } => {
+                self.set_track_pan(track, value, origin, false)
+            }
+            PreviewParamTarget::Send { track, return_id } => {
+                self.set_send(track, return_id, Some(value), origin, false)
+            }
+            PreviewParamTarget::EffectParam {
+                track,
+                effect,
+                param,
+            } => self.set_effect_param(track, effect, param, value, origin, false),
+            PreviewParamTarget::InstrumentParam { track, param } => {
+                self.set_instrument_param(track, param, &json!(value), origin, false)
+            }
+        }
+    }
+
     /// `set_track_volume`: resolves the strip (`"master"`, a track id
     /// or a return-bus id), checks the dB range, then writes
     /// `volume_db` on the strip map inside ONE commit. Same-value is a
@@ -5688,6 +5721,7 @@ impl Core {
         track: &str,
         volume_db: f64,
         origin: &Origin,
+        write: bool,
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
         let target = resolve_strip_target(&project, track)?;
@@ -5699,6 +5733,12 @@ impl Core {
             )));
         }
         if strip_of(&project, &target).volume_db == volume_db {
+            return Ok(DispatchOk {
+                value: json!({ "track": track, "volume_db": volume_db }),
+                changed: false,
+            });
+        }
+        if !write {
             return Ok(DispatchOk {
                 value: json!({ "track": track, "volume_db": volume_db }),
                 changed: false,
@@ -5725,6 +5765,7 @@ impl Core {
         track: &str,
         pan: f64,
         origin: &Origin,
+        write: bool,
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
         let target = resolve_strip_target(&project, track)?;
@@ -5734,6 +5775,12 @@ impl Core {
             )));
         }
         if strip_of(&project, &target).pan == pan {
+            return Ok(DispatchOk {
+                value: json!({ "track": track, "pan": pan }),
+                changed: false,
+            });
+        }
+        if !write {
             return Ok(DispatchOk {
                 value: json!({ "track": track, "pan": pan }),
                 changed: false,
@@ -5764,6 +5811,7 @@ impl Core {
         return_id: &str,
         level_db: Option<f64>,
         origin: &Origin,
+        write: bool,
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
         let tr = match project.tracks.iter().find(|t| t.id == track) {
@@ -5795,6 +5843,12 @@ impl Core {
             Some(db) => format!("Send track \"{name}\" to \"{ret}\" at {db} dB"),
             None => format!("Remove send from \"{name}\" to \"{ret}\""),
         };
+        if !write {
+            return Ok(DispatchOk {
+                value: json!({ "track": track, "return_id": return_id, "level_db": level_db }),
+                changed: false,
+            });
+        }
         let tid = track.to_string();
         let rid = return_id.to_string();
         self.commit(origin.clone(), &label, move |root| {
@@ -6291,6 +6345,7 @@ impl Core {
         param: &str,
         value: f64,
         origin: &Origin,
+        write: bool,
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
         let target = resolve_strip_target(&project, track)?;
@@ -6335,6 +6390,12 @@ impl Core {
                     changed: false,
                 });
             }
+            if !write {
+                return Ok(DispatchOk {
+                    value: json!({ "track": track, "effect": effect, "param": param, "value": value }),
+                    changed: false,
+                });
+            }
             let label = strip_label(&project, &target);
             let master_seed = project.master.clone();
             let eid = effect.to_string();
@@ -6374,6 +6435,12 @@ impl Core {
             )));
         }
         if fx.params.get(param).copied() == Some(value) {
+            return Ok(DispatchOk {
+                value: json!({ "track": track, "effect": effect, "param": param, "value": value }),
+                changed: false,
+            });
+        }
+        if !write {
             return Ok(DispatchOk {
                 value: json!({ "track": track, "effect": effect, "param": param, "value": value }),
                 changed: false,
@@ -10853,6 +10920,7 @@ impl Core {
         param: &str,
         value: &Value,
         origin: &Origin,
+        write: bool,
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
         let tr = project
@@ -10875,6 +10943,12 @@ impl Core {
                 };
                 let v = synth_param_number(track, d, value)?;
                 if params.get(d.id) == Some(&v) {
+                    return Ok(DispatchOk {
+                        value: json!({ "track_id": track, "param": param, "value": v }),
+                        changed: false,
+                    });
+                }
+                if !write {
                     return Ok(DispatchOk {
                         value: json!({ "track_id": track, "param": param, "value": v }),
                         changed: false,
@@ -10911,6 +10985,12 @@ impl Core {
                             changed: false,
                         });
                     }
+                    if !write {
+                        return Ok(DispatchOk {
+                            value: json!({ "track_id": track, "param": "root", "value": v }),
+                            changed: false,
+                        });
+                    }
                     self.commit(
                         origin.clone(),
                         &format!("Set root on \"{name}\" to {v}"),
@@ -10929,6 +11009,12 @@ impl Core {
                     };
                     check_pad_sample(s)?;
                     if s == sample {
+                        return Ok(DispatchOk {
+                            value: json!({ "track_id": track, "param": "sample", "value": s }),
+                            changed: false,
+                        });
+                    }
+                    if !write {
                         return Ok(DispatchOk {
                             value: json!({ "track_id": track, "param": "sample", "value": s }),
                             changed: false,
@@ -13180,6 +13266,7 @@ impl Core {
                 | Command::RevokeInvites {}
                 | Command::Leave {}
                 | Command::FollowPeer { .. }
+                | Command::PreviewParam { .. }
         )
     }
 }

@@ -27,7 +27,8 @@ pub use crate::core::{
     VALID_SAMPLE_RATES,
 };
 pub use command::{
-    AutoSliceMethod, Command, NewNote, NoteUpdate, PartialGainEdit, Query, SecRange, TickRange,
+    AutoSliceMethod, Command, NewNote, NoteUpdate, PartialGainEdit, PreviewParamTarget, Query,
+    SecRange, TickRange,
 };
 pub use doc::{
     DocError, HistoryEntry, Materialized, Moment, Origin, OriginParseError, ProjectDoc, RemoteEdit,

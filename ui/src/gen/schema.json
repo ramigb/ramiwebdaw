@@ -292,6 +292,121 @@
         ],
         "type": "object"
       },
+      "PreviewParamTarget": {
+        "description": "Which continuous parameter a [`Command::PreviewParam`] moves.\n\nThe variants mirror the committed setters they validate against:\n`set_track_volume`, `set_track_pan`, `set_send`, `set_effect_param`\nand `set_instrument_param`. Values use the same native units and\nranges as those commands.",
+        "oneOf": [
+          {
+            "description": "A strip fader: a track id, a return-bus id, or `\"master\"`.",
+            "properties": {
+              "kind": {
+                "const": "track_volume",
+                "type": "string"
+              },
+              "track": {
+                "description": "Id of the strip to move.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "track"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A strip pan knob: a track id, a return-bus id, or `\"master\"`.",
+            "properties": {
+              "kind": {
+                "const": "track_pan",
+                "type": "string"
+              },
+              "track": {
+                "description": "Id of the strip to move.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "track"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A track send into a return bus.",
+            "properties": {
+              "kind": {
+                "const": "send",
+                "type": "string"
+              },
+              "return_id": {
+                "description": "Id of the return bus the send feeds.",
+                "type": "string"
+              },
+              "track": {
+                "description": "Id of the sending track.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "track",
+              "return_id"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "One parameter of a built-in or Pandora effect slot.",
+            "properties": {
+              "effect": {
+                "description": "Id of the effect slot.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "effect_param",
+                "type": "string"
+              },
+              "param": {
+                "description": "Effect param id.",
+                "type": "string"
+              },
+              "track": {
+                "description": "Id of the strip holding the effect: a track, return, or `\"master\"`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "track",
+              "effect",
+              "param"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "One numeric parameter of a synth instrument.",
+            "properties": {
+              "kind": {
+                "const": "instrument_param",
+                "type": "string"
+              },
+              "param": {
+                "description": "Synth param id.",
+                "type": "string"
+              },
+              "track": {
+                "description": "Id of the instrument track.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "track",
+              "param"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "SecRange": {
         "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
         "properties": {
@@ -5298,6 +5413,38 @@
           },
           "cmd": {
             "const": "audition_note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Preview one continuous-control value through the host's audio\nengine without writing the document.\n\nThis is the low-latency gesture path behind fader, pan, send,\neffect-param, and synth-param drags: the host validates the target\nexactly like the matching committed setter, applies the value to\nthe live engine when it can, and keeps history untouched. Runtime\nonly: no document write, NOT undoable, never synced. UIs may send\nit repeatedly during a pointer drag and must send the committed\nsetter once on release. `value` uses the same native unit and range\nas the matching setter (dB for volume/send, −1–1 for pan, native\nparam units for effect/instrument params). Returns the same shape\nas the matching setter with `changed:false`. Unsupported live\ntargets (for example plugin-owned params) still validate; the host\nsimply has nothing it can preview before the release commit.\n\nExample: `{\"cmd\":\"preview_param\",\"args\":{\"target\":{\"kind\":\"track_pan\",\"track\":\"t3f9k1\"},\"value\":-0.25}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "target": {
+                "$ref": "#/$defs/PreviewParamTarget",
+                "description": "What the preview moves."
+              },
+              "value": {
+                "description": "Preview value in the target's native units.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "target",
+              "value"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "preview_param",
             "type": "string"
           }
         },
