@@ -60,7 +60,7 @@ pub trait HostedPlugin: PluginProcessor {
     /// Open (or raise) the plugin's window.
     fn open_window(&self) -> Result<(), String>;
     /// Play one note now, over whatever is sounding.
-    fn audition(&self, note: PluginNote);
+    fn audition(&self, note: PluginNote<'static>);
 }
 
 /// Loads plugins. `path` always comes from this machine's scan.

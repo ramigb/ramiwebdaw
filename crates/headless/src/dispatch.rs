@@ -3652,6 +3652,7 @@ impl Dispatcher {
                             len: u64::from(sample_rate) / 2,
                             key: *key,
                             vel: vel as f32,
+                            gestures: None,
                         });
                         None
                     }

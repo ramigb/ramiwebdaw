@@ -5,12 +5,12 @@ use rdaw_core::{NotePerformance, Vibrato, PERF_CURVE_MAX_POINTS};
 
 /// Frames between control updates for the live voices (as GM's 64-frame
 /// blocks); values ramp linearly in between, so no zipper noise.
-const CTRL: u32 = 64;
+pub const CTRL: u32 = 64;
 
 /// A note's sound-shaping gestures in fixed-size form, for the Synth and
 /// Resynth voices: `Copy`, no heap, so a voice holds it by value and it
 /// survives project swaps (an index into a per-project table would not).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gestures {
     bend: [[f32; 2]; PERF_CURVE_MAX_POINTS],
     bend_len: u8,
@@ -43,15 +43,24 @@ impl Gestures {
         })
     }
 
-    /// (pitch ratio, loudness 0–1) at `ms` from the onset.
-    fn at(&self, ms: f64) -> (f64, f64) {
+    /// (pitch offset in cents, loudness 0–1) at `ms` from the onset.
+    /// Each dimension is absent when the note has no gesture for it.
+    pub fn controls(&self, ms: f64) -> (Option<f64>, Option<f64>) {
         let cents = curve(&self.bend[..usize::from(self.bend_len)], ms, 0.0)
             + self
                 .vibrato
                 .as_ref()
                 .map_or(0.0, |v| vibrato_cents(v, ms, self.len_ms));
         let expr = curve(&self.expr[..usize::from(self.expr_len)], ms, 1.0).clamp(0.0, 1.0);
-        ((cents / 1200.0).exp2(), expr)
+        (
+            (self.bend_len != 0 || self.vibrato.is_some()).then_some(cents),
+            (self.expr_len != 0).then_some(expr),
+        )
+    }
+
+    fn at(&self, ms: f64) -> (f64, f64) {
+        let (cents, expr) = self.controls(ms);
+        ((cents.unwrap_or(0.0) / 1200.0).exp2(), expr.unwrap_or(1.0))
     }
 }
 

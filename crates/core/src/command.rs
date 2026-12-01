@@ -690,8 +690,9 @@ pub enum Command {
     /// Play notes like a musician: per-note gestures over the unchanged
     /// written notes. `notes`: `[{id, gestures|null}]` (null clears).
     /// `on`: false = flat (A/B). GM/SoundFont, Synth/Osmium and Resynth
-    /// follow all gestures; samplers and plugins only `shift_ms`/`gate`. Some samples have vibrato
-    /// already. `hear` reads shifts as early/late. Undoable.
+    /// follow all gestures. Samplers follow timing only. VST3 uses note
+    /// expression or single-note MIDI controls if supported.
+    /// `hear` reads shifts as early/late. Undoable.
     ///
     /// Example: `{"cmd":"set_performance","args":{"pattern":"p3f9k1","notes":[{"id":"t1-3","gestures":{"bend":[[0,-80],[90,0]]}}]}}`
     SetPerformance {

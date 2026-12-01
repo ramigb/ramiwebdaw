@@ -20,6 +20,7 @@ use crate::compile::{
 };
 use crate::fx::{process_fx, FxStates};
 use crate::meters::SharedMeters;
+use crate::perform::Gestures;
 use crate::plugin::{PluginClock, PluginNote};
 use crate::preview::Preview;
 use crate::synth::SynthPool;
@@ -537,7 +538,8 @@ pub struct Engine {
     plugin_cursor: usize,
     /// This block's `(bus, note)` pairs for plugin instruments —
     /// preallocated, offsets in output frames.
-    plugin_notes: Vec<(u32, PluginNote)>,
+    // Own the gesture in this preallocated heap queue: a project can swap mid-block.
+    plugin_notes: Vec<(u32, PluginNote<'static>, Option<Gestures>)>,
     /// Set by stop/seek: the next chunk silences plugin instruments.
     plugin_panic: bool,
     /// Same as `cursor`, for `project.audio_events`.
@@ -1520,11 +1522,12 @@ impl Engine {
                 }
                 let mut notes = [PluginNote::default(); PLUGIN_CHUNK_NOTES];
                 let mut n = 0;
-                for (b, note) in &self.plugin_notes {
+                for (b, note, gestures) in &self.plugin_notes {
                     let at = note.offset as usize;
                     if b == bus && (done..done + frames).contains(&at) && n < notes.len() {
                         notes[n] = PluginNote {
                             offset: (at - done) as u32,
+                            gestures: gestures.as_ref(),
                             ..*note
                         };
                         n += 1;
@@ -1698,8 +1701,10 @@ impl Engine {
                     len: e.off_frame.saturating_sub(e.frame).max(1),
                     key: e.key,
                     vel: e.vel,
+                    gestures: None,
                 };
-                self.plugin_notes.push((e.bus, note));
+                self.plugin_notes
+                    .push((e.bus, note, e.gestures.as_deref().copied()));
             }
             self.plugin_cursor += 1;
         }

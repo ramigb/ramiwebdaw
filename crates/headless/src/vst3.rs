@@ -15,9 +15,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use rdaw_core::PluginInfo;
+use rdaw_engine::perform::{Gestures, CTRL};
 use rdaw_engine::{PluginClock, PluginNote, PluginProcessor, MIX_CHUNK_FRAMES};
 use vst3_host::audio::BusAudioBuffers;
-use vst3_host::midi::{MidiChannel, MidiEvent};
+use vst3_host::midi::{MidiChannel, MidiEvent, NoteExpressionType, NoteId};
 use vst3_host::plugin::{ProcessMode, TransportPosition};
 use vst3_host::window::PluginWindow;
 use vst3_host::{Plugin, Vst3Host};
@@ -203,63 +204,314 @@ struct Voice {
     playing: bool,
 }
 
-/// Frames left per sounding key — turns notes with a length into
-/// on/off events, so no note can hang.
-struct HeldNotes([Option<u64>; 128]);
+/// Frames left per sounding key, plus the performance state for each voice.
+struct HeldNotes {
+    ends: [Option<u64>; 128],
+    sounding: Box<[Sounding; 128]>,
+    active: u128,
+    performed: u128,
+    due: [u128; CTRL as usize],
+    frame: u64,
+    bend_dirty: bool,
+    expr_dirty: bool,
+}
 
-/// `(offset, is_on, key, velocity)`; sorts offs before ons.
-type NoteEvent = (u32, bool, u8, u8);
-const EVENTS_MAX: usize = 512;
-/// Most PC-keyboard notes queued for one block (a ten-finger chord
-/// plus spares); pushes past it are dropped. Fixed capacity, so the
-/// audio thread's drain never frees or grows the queue.
+#[derive(Default)]
+struct Sounding {
+    onset: u64,
+    id: Option<NoteId>,
+    gestures: Option<Gestures>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Expression {
+    tuning: Option<[f64; 2]>,
+    volume: Option<(NoteExpressionType, [f64; 2])>,
+}
+
+impl Expression {
+    fn read(plugin: &Plugin) -> Self {
+        use NoteExpressionType::*;
+        let dims = plugin.note_expressions().unwrap_or_default();
+        let range = |kind| {
+            dims.iter()
+                .find(|d| d.kind == kind && !d.is_one_shot && d.min <= d.max)
+                .map(|d| [d.min.clamp(0.0, 1.0), d.max.clamp(0.0, 1.0)])
+        };
+        let tuning = range(Tuning);
+        let volume = range(Volume).map(|r| (Volume, r)).or_else(|| {
+            range(NoteExpressionType::Expression).map(|r| (NoteExpressionType::Expression, r))
+        });
+        Self { tuning, volume }
+    }
+
+    fn native(self) -> bool {
+        self.tuning.is_some() || self.volume.is_some()
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum VoiceEvent {
+    Midi(MidiEvent),
+    On(u8, u8),
+    Off(NoteId),
+    Expression(NoteId, NoteExpressionType, f64),
+}
+
+impl VoiceEvent {
+    fn bend(value: u16) -> Self {
+        Self::Midi(MidiEvent::PitchBend {
+            channel: MidiChannel::Ch1,
+            value,
+        })
+    }
+
+    fn cc11(value: u8) -> Self {
+        Self::Midi(MidiEvent::ControlChange {
+            channel: MidiChannel::Ch1,
+            controller: 11,
+            value,
+        })
+    }
+
+    fn send(self, plugin: &mut Plugin, offset: u32) -> Option<NoteId> {
+        let offset = offset as i32;
+        let channel = MidiChannel::Ch1;
+        let _ = match self {
+            Self::Midi(event) => plugin.send_midi_event_at(event, offset),
+            Self::On(key, velocity) => {
+                return plugin.note_on_at(channel, key, velocity, offset).ok()
+            }
+            Self::Off(id) => plugin.note_off_at(id, offset),
+            Self::Expression(id, kind, value) => {
+                plugin.send_note_expression_at(id, kind, value, offset)
+            }
+        };
+        None
+    }
+}
+
 const AUDITION_MAX: usize = 16;
+const SEQUENCED_MAX: usize = 128;
+const NOTES_MAX: usize = SEQUENCED_MAX + AUDITION_MAX;
+// At most two events per incoming note, plus one off per sounding key.
+const EVENTS_MAX: usize = 2 * NOTES_MAX + 128;
+
+/// (offset, is_on, key, velocity, incoming note index). Offs sort before ons.
+type NoteEvent = (u32, bool, u8, u8, usize);
 
 impl HeldNotes {
-    /// Fill `out` with this block's events in time order.
-    fn block(
+    fn new() -> Self {
+        Self {
+            ends: [None; 128],
+            sounding: Box::new(std::array::from_fn(|_| Sounding::default())),
+            active: 0,
+            performed: 0,
+            due: [0; CTRL as usize],
+            frame: 0,
+            bend_dirty: false,
+            expr_dirty: false,
+        }
+    }
+
+    fn events(
         &mut self,
-        notes: &[PluginNote],
+        notes: &[PluginNote<'_>],
         panic: bool,
-        frames: usize,
+        frames: u32,
         out: &mut [NoteEvent; EVENTS_MAX],
     ) -> usize {
         let mut n = 0;
-        let mut push = |e: NoteEvent| {
-            if n < EVENTS_MAX {
-                out[n] = e;
-                n += 1;
-            }
+        let mut push = |event| {
+            out[n] = event;
+            n += 1;
         };
         if panic {
-            for (key, left) in self.0.iter_mut().enumerate() {
+            for (key, left) in self.ends.iter_mut().enumerate() {
                 if left.take().is_some() {
-                    push((0, false, key as u8, 0));
+                    push((0, false, key as u8, 0, 0));
                 }
             }
         }
-        for note in notes {
+        let mut order: [usize; NOTES_MAX] = std::array::from_fn(|i| i);
+        let order = &mut order[..notes.len()];
+        if self.performed != 0 || notes.iter().any(|note| note.gestures.is_some()) {
+            // Auditions are appended to the sequencer's notes and can start earlier.
+            order.sort_unstable_by_key(|&i| (notes[i].offset, i));
+        }
+        for &index in order.iter() {
+            let note = &notes[index];
             let key = note.key.min(127);
-            let slot = &mut self.0[usize::from(key)];
+            let slot = &mut self.ends[usize::from(key)];
             if let Some(left) = slot.take() {
-                push((left.min(u64::from(note.offset)) as u32, false, key, 0));
+                push((left.min(u64::from(note.offset)) as u32, false, key, 0, 0));
             }
             let vel = (note.vel.clamp(0.0, 1.0) * 127.0).round().max(1.0) as u8;
-            push((note.offset, true, key, vel));
-            *slot = Some(u64::from(note.offset) + note.len);
+            push((note.offset, true, key, vel, index));
+            *slot = Some(u64::from(note.offset).saturating_add(note.len.max(1)));
         }
-        for (key, left) in self.0.iter_mut().enumerate() {
+        for (key, left) in self.ends.iter_mut().enumerate() {
             match *left {
-                Some(l) if l < frames as u64 => {
-                    push((l as u32, false, key as u8, 0));
+                Some(l) if l < u64::from(frames) => {
+                    push((l as u32, false, key as u8, 0, 0));
                     *left = None;
                 }
-                Some(l) => *left = Some(l - frames as u64),
+                Some(l) => *left = Some(l - u64::from(frames)),
                 None => {}
             }
         }
         out[..n].sort_unstable();
         n
+    }
+
+    fn send_block(
+        &mut self,
+        notes: &[PluginNote<'_>],
+        panic: bool,
+        frames: u32,
+        caps: Expression,
+        ms_per_frame: f64,
+        mut send: impl FnMut(u32, VoiceEvent) -> Option<NoteId>,
+    ) {
+        let mut events = [(0, false, 0, 0, 0); EVENTS_MAX];
+        let count = self.events(notes, panic, frames, &mut events);
+        let channel = MidiChannel::Ch1;
+        let mut start = 0;
+        for group in events[..count].chunk_by(|a, b| a.0 == b.0) {
+            let offset = group[0].0;
+            self.controls(start..offset, caps, ms_per_frame, &mut send);
+            self.reset_channel(offset, &mut send);
+            for &(_, on, key, velocity, index) in group {
+                let key_index = usize::from(key);
+                let bit = 1u128 << key;
+                let gestures = if on { notes[index].gestures } else { None };
+                let retrigger =
+                    self.active & bit != 0 && (self.performed & bit != 0 || gestures.is_some());
+                if !on || retrigger {
+                    let old = &mut self.sounding[key_index];
+                    let event = old.id.take().map_or(
+                        VoiceEvent::Midi(MidiEvent::NoteOff {
+                            channel,
+                            note: key,
+                            velocity: 0,
+                        }),
+                        VoiceEvent::Off,
+                    );
+                    send(offset, event);
+                    self.due[(old.onset % u64::from(CTRL)) as usize] &= !bit;
+                    self.active &= !bit;
+                    self.performed &= !bit;
+                }
+                if on {
+                    let id = if caps.native() && gestures.is_some() {
+                        send(offset, VoiceEvent::On(key, velocity))
+                    } else {
+                        send(
+                            offset,
+                            VoiceEvent::Midi(MidiEvent::NoteOn {
+                                channel,
+                                note: key,
+                                velocity,
+                            }),
+                        );
+                        None
+                    };
+                    let onset = self.frame + u64::from(offset);
+                    self.sounding[key_index] = Sounding {
+                        onset,
+                        id,
+                        gestures: gestures.copied(),
+                    };
+                    self.active |= bit;
+                    if gestures.is_some() {
+                        self.performed |= bit;
+                        self.due[(onset % u64::from(CTRL)) as usize] |= bit;
+                    }
+                }
+            }
+            start = offset;
+        }
+        self.controls(start..frames, caps, ms_per_frame, &mut send);
+        self.frame += u64::from(frames);
+    }
+
+    fn reset_channel(
+        &mut self,
+        offset: u32,
+        send: &mut impl FnMut(u32, VoiceEvent) -> Option<NoteId>,
+    ) {
+        if std::mem::take(&mut self.bend_dirty) {
+            send(offset, VoiceEvent::bend(8192));
+        }
+        if std::mem::take(&mut self.expr_dirty) {
+            send(offset, VoiceEvent::cc11(127));
+        }
+    }
+
+    fn controls(
+        &mut self,
+        range: std::ops::Range<u32>,
+        caps: Expression,
+        ms_per_frame: f64,
+        send: &mut impl FnMut(u32, VoiceEvent) -> Option<NoteId>,
+    ) {
+        let mono = self.active.is_power_of_two();
+        if self.performed == 0 || !(caps.native() || mono) {
+            return;
+        }
+        for offset in range {
+            let frame = self.frame + u64::from(offset);
+            let mut due = self.due[(frame % u64::from(CTRL)) as usize];
+            while due != 0 {
+                let key = due.trailing_zeros() as usize;
+                due &= due - 1;
+                let voice = &self.sounding[key];
+                let age = frame - voice.onset;
+                let (cents, expr) = voice
+                    .gestures
+                    .as_ref()
+                    .unwrap()
+                    .controls(age as f64 * ms_per_frame);
+                if let Some(cents) = cents {
+                    if let (Some(id), Some([min, max])) = (voice.id, caps.tuning) {
+                        // VST3 ivstnoteexpression.h defines Tuning as ±120 semitones.
+                        let value = (0.5 + cents / 24_000.0).clamp(min, max);
+                        send(
+                            offset,
+                            VoiceEvent::Expression(id, NoteExpressionType::Tuning, value),
+                        );
+                    } else if mono && caps.tuning.is_none() {
+                        // shortcut: assume ±2 semitones, until the host exposes the bend range.
+                        let value = (8192.0 + cents * (8192.0 / 200.0))
+                            .round()
+                            .clamp(0.0, 16_383.0) as u16;
+                        if age == 0 && value != 8192 {
+                            send(offset, VoiceEvent::bend(8192));
+                        }
+                        send(offset, VoiceEvent::bend(value));
+                        self.bend_dirty = value != 8192;
+                    }
+                }
+                if let Some(expr) = expr {
+                    if let (Some(id), Some((kind, [min, max]))) = (voice.id, caps.volume) {
+                        // VST3 Volume uses 0.25 as unity gain.
+                        let gain = if kind == NoteExpressionType::Volume {
+                            expr * 0.25
+                        } else {
+                            expr
+                        };
+                        send(
+                            offset,
+                            VoiceEvent::Expression(id, kind, gain.clamp(min, max)),
+                        );
+                    } else if mono && caps.volume.is_none() {
+                        let value = (expr * 127.0).round() as u8;
+                        send(offset, VoiceEvent::cc11(value));
+                        self.expr_dirty = value != 127;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -267,13 +519,14 @@ struct Vst3Plugin {
     shared: Option<Arc<Shared>>,
     /// Writable params: `(id, name, default)`, read once at load.
     params: Vec<(u32, String, f64)>,
+    expression: Expression,
     has_window: bool,
     name: String,
     sample_rate: f64,
     voice: Mutex<Voice>,
     /// PC-keyboard notes waiting for the next block — several, so a
     /// chord pressed inside one block keeps every note.
-    audition: Mutex<Vec<PluginNote>>,
+    audition: Mutex<Vec<PluginNote<'static>>>,
 }
 
 impl std::fmt::Debug for Vst3Plugin {
@@ -307,9 +560,8 @@ impl Drop for Vst3Plugin {
 impl PluginProcessor for Vst3Plugin {
     // shortcut: try-lock instead of a lock-free split. A control call
     // (opening a window, saving) costs this plugin a block of passthrough.
-    // No plugin delay compensation, extra output buses are ignored, and
-    // per-note detune and automation do not reach plugins.
-    fn process(&self, buf: &mut [f32], notes: &[PluginNote], panic: bool, clock: PluginClock) {
+    // No plugin delay compensation; extra output buses are ignored.
+    fn process(&self, buf: &mut [f32], notes: &[PluginNote<'_>], panic: bool, clock: PluginClock) {
         let Some(shared) = &self.shared else { return };
         let Ok(mut voice) = self.voice.try_lock() else {
             return;
@@ -325,7 +577,6 @@ impl PluginProcessor for Vst3Plugin {
                 Err(_) => return,
             }
         };
-        let frames = (buf.len() / 2).min(MIX_CHUNK_FRAMES);
         let Voice {
             buffers,
             held,
@@ -333,34 +584,15 @@ impl PluginProcessor for Vst3Plugin {
             playing,
         } = &mut *voice;
 
-        let mut list = [PluginNote::default(); 128 + AUDITION_MAX];
-        let mut count = notes.len().min(128);
+        let mut list = [PluginNote::default(); NOTES_MAX];
+        let mut count = notes.len().min(SEQUENCED_MAX);
         list[..count].copy_from_slice(&notes[..count]);
-        // `drain` never allocates; a busy lock leaves the notes for the next block.
+        // A busy lock leaves the audition notes for the next block.
         if let Ok(mut queued) = self.audition.try_lock() {
             for note in queued.drain(..) {
                 list[count] = note;
                 count += 1;
             }
-        }
-        let mut events = [(0, false, 0, 0); EVENTS_MAX];
-        let n = held.block(&list[..count], panic, frames, &mut events);
-        for &(offset, on, note, velocity) in &events[..n] {
-            let channel = MidiChannel::Ch1;
-            let event = if on {
-                MidiEvent::NoteOn {
-                    channel,
-                    note,
-                    velocity,
-                }
-            } else {
-                MidiEvent::NoteOff {
-                    channel,
-                    note,
-                    velocity,
-                }
-            };
-            let _ = plugin.send_midi_event_at(event, offset as i32);
         }
         if *tempo != clock.tempo_bpm {
             *tempo = clock.tempo_bpm;
@@ -370,38 +602,72 @@ impl PluginProcessor for Vst3Plugin {
             *playing = clock.playing;
             let _ = plugin.set_playing(clock.playing);
         }
-        let _ = plugin.set_transport_position(TransportPosition {
-            samples: clock.frame as i64,
-            quarter_notes: clock.frame as f64 / self.sample_rate * clock.tempo_bpm / 60.0,
-        });
-
-        // Within the capacity allocated at load, so never allocates.
-        for bus in buffers.inputs.iter_mut().chain(&mut buffers.outputs) {
-            for ch in &mut bus.channels {
-                ch.resize(frames, 0.0);
-            }
-        }
-        if let Some(bus) = buffers.inputs.first_mut() {
-            let mono = bus.channels.len() == 1;
-            for (c, ch) in bus.channels.iter_mut().take(2).enumerate() {
-                for (s, f) in ch.iter_mut().zip(buf.chunks_exact(2)) {
-                    *s = if mono { (f[0] + f[1]) * 0.5 } else { f[c] };
+        // The host queues up to 4096 events. A 512-frame sub-block leaves room
+        // for two expressions per key per update, plus all onsets and releases.
+        let chunk = if self.expression.native()
+            && (held.performed != 0 || list[..count].iter().any(|note| note.gestures.is_some()))
+        {
+            512
+        } else {
+            MIX_CHUNK_FRAMES
+        };
+        for (i, buf) in buf.chunks_mut(chunk * 2).enumerate() {
+            let start = (i * chunk) as u32;
+            let frames = buf.len() / 2;
+            let end = start + frames as u32;
+            let mut incoming = [PluginNote::default(); NOTES_MAX];
+            let mut n = 0;
+            for note in &list[..count] {
+                if (start..end).contains(&note.offset) {
+                    incoming[n] = PluginNote {
+                        offset: note.offset - start,
+                        ..*note
+                    };
+                    n += 1;
                 }
             }
-        }
-        if plugin.process_bus_audio(buffers).is_err() {
-            return;
-        }
-        let Some(out) = buffers.outputs.first().filter(|b| !b.channels.is_empty()) else {
-            return;
-        };
-        let right = usize::from(out.channels.len() > 1);
-        for (i, f) in buf.chunks_exact_mut(2).take(frames).enumerate() {
-            for (d, v) in f
-                .iter_mut()
-                .zip([out.channels[0][i], out.channels[right][i]])
-            {
-                *d = if v.is_finite() { v } else { 0.0 };
+            held.send_block(
+                &incoming[..n],
+                panic && i == 0,
+                frames as u32,
+                self.expression,
+                1000.0 / self.sample_rate,
+                |offset, event| event.send(&mut plugin, offset),
+            );
+            let frame = clock.frame + u64::from(start);
+            let _ = plugin.set_transport_position(TransportPosition {
+                samples: frame as i64,
+                quarter_notes: frame as f64 / self.sample_rate * clock.tempo_bpm / 60.0,
+            });
+
+            // Within the capacity allocated at load, so never allocates.
+            for bus in buffers.inputs.iter_mut().chain(&mut buffers.outputs) {
+                for ch in &mut bus.channels {
+                    ch.resize(frames, 0.0);
+                }
+            }
+            if let Some(bus) = buffers.inputs.first_mut() {
+                let mono = bus.channels.len() == 1;
+                for (c, ch) in bus.channels.iter_mut().take(2).enumerate() {
+                    for (s, f) in ch.iter_mut().zip(buf.chunks_exact(2)) {
+                        *s = if mono { (f[0] + f[1]) * 0.5 } else { f[c] };
+                    }
+                }
+            }
+            if plugin.process_bus_audio(buffers).is_err() {
+                continue;
+            }
+            let Some(out) = buffers.outputs.first().filter(|b| !b.channels.is_empty()) else {
+                continue;
+            };
+            let right = usize::from(out.channels.len() > 1);
+            for (i, f) in buf.chunks_exact_mut(2).take(frames).enumerate() {
+                for (d, v) in f
+                    .iter_mut()
+                    .zip([out.channels[0][i], out.channels[right][i]])
+                {
+                    *d = if v.is_finite() { v } else { 0.0 };
+                }
             }
         }
     }
@@ -529,7 +795,7 @@ impl HostedPlugin for Vst3Plugin {
         }
     }
 
-    fn audition(&self, note: PluginNote) {
+    fn audition(&self, note: PluginNote<'static>) {
         let mut queued = self.audition.lock().unwrap_or_else(|p| p.into_inner());
         if queued.len() < AUDITION_MAX {
             queued.push(note);
@@ -632,6 +898,7 @@ fn load(path: &Path, uid: &str, rate: u32, offline: bool) -> Result<Vst3Plugin, 
         .filter(|p| !p.is_read_only)
         .map(|p| (p.id, p.name, p.default))
         .collect();
+    let expression = Expression::read(&plugin);
     plugin.start_processing().map_err(e)?;
     let (name, has_window) = (plugin.info().name.clone(), plugin.has_editor());
     let shared = Arc::new(Shared {
@@ -642,12 +909,13 @@ fn load(path: &Path, uid: &str, rate: u32, offline: bool) -> Result<Vst3Plugin, 
     Ok(Vst3Plugin {
         shared: Some(shared),
         params,
+        expression,
         has_window,
         name,
         sample_rate: f64::from(rate),
         voice: Mutex::new(Voice {
             buffers,
-            held: HeldNotes([None; 128]),
+            held: HeldNotes::new(),
             tempo: 0.0,
             playing: false,
         }),
@@ -659,24 +927,28 @@ fn load(path: &Path, uid: &str, rate: u32, offline: bool) -> Result<Vst3Plugin, 
 mod tests {
     use super::*;
 
-    fn run(h: &mut HeldNotes, notes: &[PluginNote], panic: bool) -> Vec<NoteEvent> {
-        let mut out = [(0, false, 0, 0); EVENTS_MAX];
-        let n = h.block(notes, panic, 100, &mut out);
-        out[..n].to_vec()
+    fn run(h: &mut HeldNotes, notes: &[PluginNote<'_>], panic: bool) -> Vec<(u32, bool, u8, u8)> {
+        let mut out = [(0, false, 0, 0, 0); EVENTS_MAX];
+        let n = h.events(notes, panic, 100, &mut out);
+        out[..n]
+            .iter()
+            .map(|&(at, on, key, vel, _)| (at, on, key, vel))
+            .collect()
     }
 
-    fn note(offset: u32, len: u64, key: u8) -> PluginNote {
+    fn note(offset: u32, len: u64, key: u8) -> PluginNote<'static> {
         PluginNote {
             offset,
             len,
             key,
             vel: 1.0,
+            gestures: None,
         }
     }
 
     #[test]
     fn every_note_on_gets_its_off_even_across_blocks() {
-        let mut h = HeldNotes([None; 128]);
+        let mut h = HeldNotes::new();
         // 10..60 ends in this block, 20..150 in the next.
         let ev = run(&mut h, &[note(10, 50, 60), note(20, 130, 64)], false);
         assert_eq!(
@@ -692,11 +964,224 @@ mod tests {
 
     #[test]
     fn retrigger_and_panic_never_leave_a_note_hanging() {
-        let mut h = HeldNotes([None; 128]);
+        let mut h = HeldNotes::new();
         run(&mut h, &[note(0, 5000, 60)], false);
         let ev = run(&mut h, &[note(30, 5000, 60)], false);
         assert_eq!(ev, [(30, false, 60, 0), (30, true, 60, 127)]);
         assert_eq!(run(&mut h, &[], true), [(0, false, 60, 0)]);
         assert!(run(&mut h, &[], true).is_empty());
+    }
+
+    fn record(
+        held: &mut HeldNotes,
+        caps: Expression,
+        frames: u32,
+        notes: &[PluginNote<'_>],
+        panic: bool,
+    ) -> Vec<(u32, VoiceEvent)> {
+        let mut events = Vec::new();
+        held.send_block(notes, panic, frames, caps, 1.0, |offset, event| {
+            let id = match event {
+                VoiceEvent::On(key, _) => Some(NoteId::from_raw(i32::from(key) + 1)),
+                _ => None,
+            };
+            events.push((offset, event));
+            id
+        });
+        events
+    }
+
+    fn test_gestures() -> Gestures {
+        Gestures::new(
+            Some(&rdaw_core::NotePerformance {
+                bend: vec![[0.0, 0.0], [64.0, 100.0], [128.0, 300.0]],
+                expr: vec![[0.0, 1.0], [64.0, 0.5]],
+                ..Default::default()
+            }),
+            300.0,
+        )
+        .unwrap()
+    }
+
+    const MIDI: Expression = Expression {
+        tuning: None,
+        volume: None,
+    };
+
+    #[test]
+    fn mono_controls_follow_the_note_clock_and_reset_at_panic() {
+        let mut held = HeldNotes::new();
+        let first = {
+            let gestures = test_gestures();
+            let played = PluginNote {
+                gestures: Some(&gestures),
+                ..note(5, 450, 60)
+            };
+            record(&mut held, MIDI, 40, &[played], false)
+        }; // The source may disappear before the next block.
+        assert_eq!(
+            first,
+            [
+                (
+                    5,
+                    VoiceEvent::Midi(MidiEvent::NoteOn {
+                        channel: MidiChannel::Ch1,
+                        note: 60,
+                        velocity: 127
+                    })
+                ),
+                (5, VoiceEvent::bend(8192)),
+                (5, VoiceEvent::cc11(127)),
+            ]
+        );
+        assert_eq!(
+            record(&mut held, MIDI, 100, &[], false),
+            [
+                (29, VoiceEvent::bend(12288)),
+                (29, VoiceEvent::cc11(64)),
+                (93, VoiceEvent::bend(16383)),
+                (93, VoiceEvent::cc11(64)),
+            ]
+        );
+        assert_eq!(
+            record(&mut held, MIDI, 64, &[], true),
+            [
+                (0, VoiceEvent::bend(8192)),
+                (0, VoiceEvent::cc11(127)),
+                (
+                    0,
+                    VoiceEvent::Midi(MidiEvent::NoteOff {
+                        channel: MidiChannel::Ch1,
+                        note: 60,
+                        velocity: 0
+                    })
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn channel_controls_stay_neutral_over_a_chord_and_flat_sends_only_notes() {
+        let gestures = test_gestures();
+        let played = PluginNote {
+            gestures: Some(&gestures),
+            ..note(0, 300, 60)
+        };
+        let other = note(0, 300, 64);
+        let chord = record(&mut HeldNotes::new(), MIDI, 301, &[played, other], false);
+        let flat = record(
+            &mut HeldNotes::new(),
+            MIDI,
+            301,
+            &[note(0, 300, 60), other],
+            false,
+        );
+        assert_eq!(chord, flat);
+        assert_eq!(flat.len(), 4);
+        assert!(flat.iter().all(|(_, e)| matches!(
+            e,
+            VoiceEvent::Midi(MidiEvent::NoteOn { .. } | MidiEvent::NoteOff { .. })
+        )));
+
+        // Flat preserves the legacy off-before-on order for coincident unisons.
+        let unison = record(
+            &mut HeldNotes::new(),
+            MIDI,
+            200,
+            &[note(5, 95, 60); 2],
+            false,
+        );
+        assert!(matches!(
+            unison.as_slice(),
+            [
+                (5, VoiceEvent::Midi(MidiEvent::NoteOff { .. })),
+                (5, VoiceEvent::Midi(MidiEvent::NoteOn { .. })),
+                (5, VoiceEvent::Midi(MidiEvent::NoteOn { .. })),
+                (100, VoiceEvent::Midi(MidiEvent::NoteOff { .. })),
+            ]
+        ));
+
+        let mut held = HeldNotes::new();
+        let overlap = record(&mut held, MIDI, 260, &[played, note(70, 120, 64)], false);
+        let controls = overlap
+            .into_iter()
+            .filter(|(_, event)| {
+                matches!(
+                    event,
+                    VoiceEvent::Midi(MidiEvent::PitchBend { .. } | MidiEvent::ControlChange { .. })
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            controls,
+            [
+                (0, VoiceEvent::bend(8192)),
+                (0, VoiceEvent::cc11(127)),
+                (64, VoiceEvent::bend(12288)),
+                (64, VoiceEvent::cc11(64)),
+                (70, VoiceEvent::bend(8192)),
+                (70, VoiceEvent::cc11(127)),
+                (192, VoiceEvent::bend(16383)),
+                (192, VoiceEvent::cc11(64)),
+                (256, VoiceEvent::bend(16383)),
+                (256, VoiceEvent::cc11(64)),
+            ]
+        );
+    }
+
+    #[test]
+    fn note_expression_uses_distinct_ids_for_a_chord_and_matching_offs() {
+        use NoteExpressionType::{Tuning, Volume};
+        let caps = Expression {
+            tuning: Some([0.0, 1.0]),
+            volume: Some((Volume, [0.0, 1.0])),
+        };
+        let up = test_gestures();
+        let down = Gestures::new(
+            Some(&rdaw_core::NotePerformance {
+                bend: vec![[0.0, -1200.0]],
+                vibrato: Some(rdaw_core::Vibrato {
+                    delay_ms: 0.0,
+                    ramp_ms: 0.0,
+                    rate_hz: 3.90625,
+                    depth_cents: 25.0,
+                    rate_end_hz: None,
+                }),
+                ..Default::default()
+            }),
+            65.0,
+        )
+        .unwrap();
+        let low = PluginNote {
+            gestures: Some(&up),
+            ..note(10, 65, 60)
+        };
+        let high = PluginNote {
+            gestures: Some(&down),
+            ..note(20, 65, 64)
+        };
+        let a = NoteId::from_raw(61);
+        let b = NoteId::from_raw(65);
+        assert_eq!(
+            record(&mut HeldNotes::new(), caps, 100, &[low, high], false),
+            [
+                (10, VoiceEvent::On(60, 127)),
+                (10, VoiceEvent::Expression(a, Tuning, 0.5)),
+                (10, VoiceEvent::Expression(a, Volume, 0.25)),
+                (20, VoiceEvent::On(64, 127)),
+                (20, VoiceEvent::Expression(b, Tuning, 0.45)),
+                (
+                    74,
+                    VoiceEvent::Expression(a, Tuning, 0.5 + 100.0 / 24_000.0)
+                ),
+                (74, VoiceEvent::Expression(a, Volume, 0.125)),
+                (75, VoiceEvent::Off(a)),
+                (
+                    84,
+                    VoiceEvent::Expression(b, Tuning, 0.5 - 1175.0 / 24_000.0)
+                ),
+                (85, VoiceEvent::Off(b)),
+            ]
+        );
     }
 }
