@@ -1794,7 +1794,16 @@ impl Core {
                 track,
                 effect,
                 index,
-            } => self.move_effect(&track, &effect, index, &origin),
+                to_track,
+                copy,
+            } => self.move_effect(
+                &track,
+                &effect,
+                index,
+                to_track.as_deref(),
+                copy == Some(true),
+                &origin,
+            ),
             Command::SetEffectBypass {
                 track,
                 effect,
@@ -6228,51 +6237,120 @@ impl Core {
         })
     }
 
-    /// `move_effect`: validates the effect id and `index` (the final
-    /// position, 0–len−1), then `mov`es the element inside ONE commit
-    /// — located by id so unmaterializable entries can't shift the
-    /// target onto the wrong slot.
+    /// `move_effect`: reorders inside one strip, moves between strips,
+    /// or copies when `copy` is true. Same-strip reorder keeps the
+    /// movable-list element (`mov`); cross-strip moves and copies write
+    /// a full clone of the materialized effect into the destination
+    /// chain inside the same commit, so params, bypass, Pandora source
+    /// and hosted-plugin state travel with it and one undo restores the
+    /// whole gesture.
     fn move_effect(
         &mut self,
         track: &str,
         effect: &str,
         index: u64,
+        to_track: Option<&str>,
+        copy: bool,
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
-        let target = resolve_strip_target(&project, track)?;
-        let strip = strip_of(&project, &target);
-        let from = strip
+        let source_target = resolve_strip_target(&project, track)?;
+        let dest_track = to_track.unwrap_or(track);
+        let dest_target = resolve_strip_target(&project, dest_track)?;
+        let source_strip = strip_of(&project, &source_target);
+        let from = source_strip
             .fx
             .iter()
             .position(|e| e.id == effect)
-            .ok_or_else(|| unknown_effect_err(track, strip, effect))?;
-        let len = strip.fx.len();
-        if index as usize >= len {
+            .ok_or_else(|| unknown_effect_err(track, source_strip, effect))?;
+        let fx = &source_strip.fx[from];
+        let same_strip = source_target == dest_target;
+        let dest_strip = strip_of(&project, &dest_target);
+        let len = dest_strip.fx.len();
+        let max_index = if same_strip && !copy {
+            len.saturating_sub(1)
+        } else {
+            len
+        };
+        if index as usize > max_index {
+            let range_end = if same_strip && !copy {
+                format!("{} — the chain has {len} effects", len.saturating_sub(1))
+            } else {
+                format!("{len} — the destination chain has {len} effects and index {len} appends at the end")
+            };
             return Err(invalid_args(format!(
-                "index must be between 0 and {} — the chain has {len} effects (got {index}). Example: {{\"track\":\"{track}\",\"effect\":\"{effect}\",\"index\":{}}}",
-                len - 1,
-                len - 1
+                "index must be between 0 and {range_end} (got {index}). Example: {{\"track\":\"{track}\",\"effect\":\"{effect}\",\"to_track\":\"{dest_track}\",\"index\":{max_index}}}"
+            )));
+        }
+        if (!same_strip || copy) && len >= STRIP_FX_MAX {
+            return Err(invalid_args(format!(
+                "strip \"{dest_track}\" already has {STRIP_FX_MAX} effects — the maximum. Remove one first with remove_effect: {{\"track\":\"{dest_track}\",\"effect\":\"<effect_id>\"}}. Its fx chain: {}",
+                effect_chain_desc(dest_strip)
             )));
         }
         let to = index as usize;
-        if from == to {
+        if same_strip && !copy && from == to {
             return Ok(DispatchOk {
-                value: json!({ "track": track, "effect": effect, "index": to }),
+                value: json!({ "track": dest_track, "effect": effect, "index": to }),
                 changed: false,
             });
         }
-        let label = strip_label(&project, &target);
+
+        let mut fx_new = fx.clone();
+        let source_effect_id = fx.id.clone();
+        if copy {
+            fx_new.id = self.next_id();
+        }
+
+        // A compressor's sidechain edge follows the slot. Moving or
+        // copying it onto a track can close a dependency cycle even
+        // though the same edge was legal on the source strip, so check
+        // the post-gesture graph before writing anything (returns and
+        // the master render after tracks and cannot cycle).
+        if fx_new.kind == EffectKind::Compressor {
+            if let (Some(src), StripTarget::Track(dest_tid)) =
+                (fx_new.sidechain.clone(), &dest_target)
+            {
+                let mut tracks_after = project.tracks.clone();
+                if !copy {
+                    if let StripTarget::Track(src_tid) = &source_target {
+                        if let Some(t) = tracks_after.iter_mut().find(|t| &t.id == src_tid) {
+                            t.strip.fx.retain(|e| e.id != source_effect_id);
+                        }
+                    }
+                }
+                if let Some(t) = tracks_after.iter_mut().find(|t| &t.id == dest_tid) {
+                    let at = to.min(t.strip.fx.len());
+                    t.strip.fx.insert(at, fx_new.clone());
+                }
+                let edges = sidechain_edges(&tracks_after);
+                if let Some(path) = sidechain_path(&edges, &src, dest_tid) {
+                    return Err(sidechain_cycle_err(&project, &edges, dest_tid, &path));
+                }
+            }
+        }
+
+        let source_label = strip_label(&project, &source_target);
+        let dest_label = strip_label(&project, &dest_target);
         let master_seed = project.master.clone();
-        let eid = effect.to_string();
-        self.commit(
-            origin.clone(),
-            &format!("Move effect \"{effect}\" on {label} to position {to}"),
-            move |root| {
-                let list = fx_list(root, &target, &master_seed)?;
-                let Some(from_doc) = fx_pos_of(&list, &eid) else {
+        let result_effect_id = fx_new.id.clone();
+        let source_effect_for_commit = source_effect_id.clone();
+        let action = if copy { "Copy" } else { "Move" };
+        let message = if same_strip {
+            format!("{action} effect \"{effect}\" on {dest_label} to position {to}")
+        } else {
+            format!(
+                "{action} effect \"{effect}\" from {source_label} to {dest_label} at position {to}"
+            )
+        };
+        let source_target_commit = source_target.clone();
+        let dest_target_commit = dest_target.clone();
+        self.commit(origin.clone(), &message, move |root| {
+            if same_strip && !copy {
+                let list = fx_list(root, &source_target_commit, &master_seed)?;
+                let Some(from_doc) = fx_pos_of(&list, &source_effect_for_commit) else {
                     return Err(LoroError::ArgErr(
-                        format!("effect \"{eid}\" is missing").into(),
+                        format!("effect \"{source_effect_for_commit}\" is missing").into(),
                     ));
                 };
                 // `to` is a materialized rank; the doc list can hold
@@ -6287,11 +6365,55 @@ impl Core {
                 if from_doc != to_doc {
                     list.mov(from_doc, to_doc)?;
                 }
-                Ok(())
-            },
-        )?;
+                return Ok(());
+            }
+
+            if !copy {
+                let source_list = fx_list(root, &source_target_commit, &master_seed)?;
+                let Some(from_doc) = fx_pos_of(&source_list, &source_effect_for_commit) else {
+                    return Err(LoroError::ArgErr(
+                        format!("effect \"{source_effect_for_commit}\" is missing").into(),
+                    ));
+                };
+                source_list.delete(from_doc, 1)?;
+                // Lanes targeting the effect cannot follow it onto
+                // another strip (lanes live on their own track), so a
+                // cross-strip move drops them inside the same undo
+                // step — exactly like remove_effect does.
+                if let StripTarget::Track(tid) = &source_target_commit {
+                    drop_automation_lanes_where(&track_map(root, tid)?, &|f| {
+                        f.get("kind").is_some_and(|k| k == "effect_param")
+                            && f.get("effect")
+                                .is_some_and(|e| e == &source_effect_for_commit)
+                    })?;
+                }
+            }
+
+            let dest_list = fx_list(root, &dest_target_commit, &master_seed)?;
+            // `to` counts materialized effects; map the rank onto a doc
+            // position just like insert_effect. Index == chain length
+            // appends after the last materializable element.
+            let pos = materializable_fx_positions(&dest_list)
+                .get(to)
+                .copied()
+                .unwrap_or_else(|| dest_list.len());
+            let em = dest_list.insert_container(pos, LoroMap::new())?;
+            write_effect(&em, &fx_new)
+        })?;
+
+        let value = if copy {
+            json!({
+                "track": dest_track,
+                "effect": result_effect_id,
+                "source_effect": source_effect_id,
+                "copied": true,
+                "index": to,
+            })
+        } else {
+            json!({ "track": dest_track, "effect": result_effect_id, "index": to })
+        };
         Ok(DispatchOk {
-            value: json!({ "track": track, "effect": effect, "index": to }),
+            value,
             changed: true,
         })
     }
@@ -15149,6 +15271,7 @@ fn seed_default_mixer(root: &LoroMap, buses: &[ReturnBus], master: &Strip) -> Lo
 
 /// Which strip `set_track_volume`/`set_track_pan` write: a track's, a
 /// return bus's, or the master strip.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum StripTarget {
     /// `project.tracks[].strip` — the track's `strip` map.
     Track(String),

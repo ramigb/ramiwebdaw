@@ -39,6 +39,8 @@ import { createPluginList } from "./PluginControls";
 import type { PandoraSlotData } from "./PandoraControls";
 import type { SelectedFx } from "./FxPanel";
 import { actionForCmd, uiError, type UiError } from "./uiError";
+import { fxDropIndex, fxDropTarget, startFxDrag, type FxDropPayload } from "./fxDrag";
+import { viewState } from "./openPattern";
 import { createLivePreview } from "./livePreview";
 import { createCommitHold } from "./commitHold";
 import {
@@ -470,6 +472,9 @@ export default function Mixer(props: {
   // `remove_return` needs a second click on the armed button, like
   // remove_track in the playlist header.
   const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
+  // The chain under the pointer during an FX drag — pure view feedback;
+  // the drop itself commits one move_effect command.
+  const [fxDropStrip, setFxDropStrip] = createSignal<string | null>(null);
 
   // The kind table feeds the add pickers and display names —
   // queried once, the registry is static for the session.
@@ -546,6 +551,79 @@ export default function Mixer(props: {
         return next;
       });
     });
+  };
+
+  /** The first selected entity that is a real mixer track. Selection is
+   * core runtime view state (`select`), so the Browser can target the
+   * same track without the Mixer keeping a UI-only parallel selection. */
+  const selectedTrackId = createMemo<string | null>(() => {
+    const selection = viewState(props.context())?.selection ?? [];
+    const tracks = props.context()?.project.tracks ?? [];
+    return (
+      selection.find((id) => tracks.some((t) => t.id === id)) ?? null
+    );
+  });
+
+  const dispatchSelection = (entities: string[]) => {
+    void props.transport
+      .dispatch({ cmd: "select", args: { entities } })
+      .then((r) => {
+        if (r.ok) setError(null);
+        else setError(uiError("select a mixer track", r.error));
+      });
+  };
+
+  /** Select a track strip; clicking the selected one again clears the
+   * selection, which returns Browser effect clicks to their Master
+   * fallback. `select` is view state, so this stays available while a
+   * history preview makes project edits read-only. */
+  const toggleTrackSelection = (s: StripRow) => {
+    dispatchSelection(selectedTrackId() === s.id ? [] : [s.id]);
+  };
+
+  const clickStripBackground = (e: MouseEvent, s: StripRow) => {
+    const target = e.target as Element | null;
+    if (target?.closest("button,input,select,option,textarea") != null) return;
+    if (s.kind === "track") toggleTrackSelection(s);
+    else if (selectedTrackId() !== null) dispatchSelection([]);
+  };
+
+  /** Drop one dragged effect into `s`'s chain. The drag payload's copy
+   * flag becomes the same `move_effect` command agents can use; there is
+   * no local project-state mutation. */
+  const dropEffect = (
+    s: StripRow,
+    drop: FxDropPayload,
+    listEl: HTMLElement,
+  ) => {
+    if (readOnly()) return;
+    const insertion = fxDropIndex(listEl, drop.clientY);
+    const sameStrip = drop.strip === s.id;
+    let index = insertion;
+    if (sameStrip && !drop.copy) {
+      const from = s.strip.fx.findIndex((f) => f.id === drop.effect);
+      if (from < 0) return;
+      // The hit-tested index counts the chain before removal. After
+      // removal every slot below the source shifts one earlier, and the
+      // command's same-strip index is the final position.
+      if (index > from) index -= 1;
+      index = Math.min(index, s.strip.fx.length - 1);
+      if (index === from) return;
+    }
+    run(
+      {
+        cmd: "move_effect",
+        args: {
+          track: drop.strip,
+          effect: drop.effect,
+          to_track: s.id,
+          index,
+          ...(drop.copy ? { copy: true } : {}),
+        },
+      },
+      s.id,
+      drop.copy ? "copy effect" : "move effect",
+    );
   };
 
   const returns = createMemo(() => parseReturns(props.context()?.project));
@@ -659,7 +737,7 @@ export default function Mixer(props: {
       ? "Master strip — the project's output channel."
       : s.kind === "return"
         ? `Return bus "${s.name}" — tracks feed it through their sends.`
-        : `Mixer strip of "${s.name}".`;
+        : `Mixer strip of "${s.name}" — click the name or empty strip space to select it for Browser effect clicks; click again to deselect.`;
 
   return (
     <div class="mixer" data-testid="mixer" tabIndex={0} aria-label="Mixer">
@@ -713,7 +791,11 @@ export default function Mixer(props: {
                 dimmed: s.mute || (anySolo() && s.kind === "track" && !s.solo),
               }}
               data-testid={`strip-${s.id}`}
+              data-selected={
+                s.kind === "track" && selectedTrackId() === s.id ? "" : undefined
+              }
               title={stripTitle(s)}
+              onClick={(e) => clickStripBackground(e, s)}
               style={{
                 position:
                   hostFlash([s.id]) !== undefined ? "relative" : undefined,
@@ -747,7 +829,23 @@ export default function Mixer(props: {
                     }}
                   />
                 </Show>
-                <span class="strip-name">{s.name}</span>
+                {s.kind === "track" ? (
+                  <button
+                    type="button"
+                    class="strip-name strip-select"
+                    data-testid={`strip-select-${s.id}`}
+                    aria-pressed={selectedTrackId() === s.id}
+                    title={`Select "${s.name}" for Browser effect clicks; click again to deselect.`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleTrackSelection(s);
+                    }}
+                  >
+                    {s.name}
+                  </button>
+                ) : (
+                  <span class="strip-name">{s.name}</span>
+                )}
                 {/* Mute/solo exist only for tracks — strip mute/solo on
                     returns and master has no command yet. They sit in
                     the head row so every strip keeps the same row grid. */}
@@ -807,7 +905,17 @@ export default function Mixer(props: {
                 class="strip-fx"
                 title="Insert FX chain — audio passes top to bottom."
               >
-                <div class="strip-fx-list">
+                <div
+                  class="strip-fx-list"
+                  classList={{ "fx-drop-hover": fxDropStrip() === s.id }}
+                  data-testid={`fx-chain-${s.id}`}
+                  ref={(el) =>
+                    fxDropTarget(el, {
+                      drop: (drop) => dropEffect(s, drop, el),
+                      hover: (on) => setFxDropStrip(on ? s.id : null),
+                    })
+                  }
+                >
                   <For each={s.strip.fx}>
                     {(f, i) => {
                       const expanded = () => {
@@ -821,6 +929,7 @@ export default function Mixer(props: {
                           class="fx"
                           classList={{ active: expanded() }}
                           data-testid={`fx-${f.id}`}
+                          data-fx-slot=""
                           style={{
                             position:
                               hostFlash([f.id]) !== undefined
@@ -854,8 +963,15 @@ export default function Mixer(props: {
                               bypassed: f.bypass,
                               expanded: expanded(),
                             }}
-                            title={`${fxName(f)} on "${s.name}" — click to ${expanded() ? "close" : "open"} its settings in the bottom FX tab.`}
+                            title={`${fxName(f)} on "${s.name}" — click to ${expanded() ? "close" : "open"} its settings in the bottom FX tab. Drag to reorder or move it to another strip; hold Shift while dropping to copy it.`}
                             onClick={toggleInspect}
+                            onPointerDown={(e) =>
+                              startFxDrag(e, {
+                                strip: s.id,
+                                effect: f.id,
+                                label: fxName(f),
+                              })
+                            }
                           >
                             {fxName(f)}
                           </button>

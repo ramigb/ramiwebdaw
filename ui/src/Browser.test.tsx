@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Browser, { fuzzyScore } from "./Browser";
 import { FakeTransport } from "./transport/fake";
@@ -97,6 +98,95 @@ describe("browser", () => {
       expect(utils.queryByTestId("browser-plugin-p1")).toBeTruthy();
       expect(utils.queryByTestId("browser-plugin-p2")).toBeNull();
     });
+  });
+
+  it("clicking an effect plugin targets the selected mixer track, or master when none is selected", async () => {
+    const transport = new FakeTransport({ library: LIBRARY });
+    const realQuery = transport.query.bind(transport);
+    vi.spyOn(transport, "query").mockImplementation((q) => {
+      if ((q as { query?: string }).query === "list_plugins") {
+        return Promise.resolve({
+          plugins: [
+            {
+              uid: "p2",
+              name: "Valhalla VintageVerb",
+              vendor: "Valhalla",
+              instrument: false,
+            },
+          ],
+          scanning: false,
+          scanned: 0,
+          total: 0,
+          failed: [],
+        });
+      }
+      return realQuery(q);
+    });
+    const added = await transport.dispatch({
+      cmd: "add_track",
+      args: { kind: "instrument", name: "Bass" },
+    });
+    if (!added.ok) throw new Error(added.error.message);
+    const track = (added.value as { track_id: string }).track_id;
+    await transport.dispatch({ cmd: "select", args: { entities: [track] } });
+    const selectedCtx = (await transport.query({
+      query: "get_context",
+      args: {},
+    })) as ProjectContext;
+    const [ctx, setCtx] = createSignal<ProjectContext | undefined>(
+      selectedCtx,
+    );
+
+    // The fake has no installed plugin binaries; the command-level
+    // plugin behavior is covered in core, while this test checks the
+    // Browser's target choice.
+    const realDispatch = transport.dispatch.bind(transport);
+    const dispatchSpy = vi
+      .spyOn(transport, "dispatch")
+      .mockImplementation((cmd, opts) => {
+        if ((cmd as { cmd?: string }).cmd === "add_plugin_effect") {
+          return Promise.resolve({
+            ok: true,
+            value: { effect_id: "fx1" },
+            changed: true,
+          });
+        }
+        return realDispatch(cmd, opts);
+      });
+
+    const utils = render(() => (
+      <Browser transport={transport} context={ctx} />
+    ));
+    const item = await waitFor(() => utils.getByTestId("browser-plugin-p2"));
+
+    fireEvent.click(item);
+    await waitFor(() =>
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        cmd: "add_plugin_effect",
+        args: { track, plugin: "p2" },
+      }),
+    );
+    await waitFor(() =>
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        cmd: "show",
+        args: { view: "mixer" },
+      }),
+    );
+
+    await transport.dispatch({ cmd: "select", args: { entities: [] } });
+    setCtx(
+      (await transport.query({
+        query: "get_context",
+        args: {},
+      })) as ProjectContext,
+    );
+    fireEvent.click(item);
+    await waitFor(() =>
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        cmd: "add_plugin_effect",
+        args: { track: "master", plugin: "p2" },
+      }),
+    );
   });
 
   it("groups General MIDI instruments in their own collapsible section", async () => {

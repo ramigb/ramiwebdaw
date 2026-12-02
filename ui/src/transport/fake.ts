@@ -7784,37 +7784,126 @@ export class FakeTransport implements Transport {
         return ok({ track: args.track, removed: true }, true);
       }
       case "move_effect": {
-        const target = this.stripTarget(args.track);
-        if ("error" in target) return target.error;
-        const strip = target.strip;
-        const from = strip.fx.findIndex((e) => e.id === args.effect);
+        const sourceTarget = this.stripTarget(args.track);
+        if ("error" in sourceTarget) return sourceTarget.error;
+        const destId =
+          args.to_track === undefined || args.to_track === null
+            ? args.track
+            : args.to_track;
+        const destTarget = this.stripTarget(destId);
+        if ("error" in destTarget) return destTarget.error;
+        const sourceStrip = sourceTarget.strip;
+        const destStrip = destTarget.strip;
+        const sameStrip = sourceStrip === destStrip;
+        const copy = args.copy === true;
+        const from = sourceStrip.fx.findIndex((e) => e.id === args.effect);
         if (from < 0) {
           return err(
             "invalid_args",
-            unknownEffectMessage(args.track, strip, args.effect),
+            unknownEffectMessage(args.track, sourceStrip, args.effect),
           );
         }
-        const len = strip.fx.length;
+        const len = destStrip.fx.length;
+        const maxIndex = sameStrip && !copy ? len - 1 : len;
         const index = args.index;
         if (
           typeof index !== "number" ||
           !Number.isInteger(index) ||
           index < 0 ||
-          index >= len
+          index > maxIndex
         ) {
           return err(
             "invalid_args",
-            `index must be between 0 and ${len - 1} — the chain has ${len} effects (got ${JSON.stringify(index)}). Example: {"track":${JSON.stringify(args.track)},"effect":${JSON.stringify(args.effect)},"index":${len - 1}}`,
+            `index must be between 0 and ${maxIndex} — ${
+              sameStrip && !copy
+                ? `the chain has ${len} effects`
+                : `the destination chain has ${len} effects and index ${len} appends at the end`
+            } (got ${JSON.stringify(index)}). Example: {"track":${JSON.stringify(args.track)},"effect":${JSON.stringify(args.effect)},"to_track":${JSON.stringify(destId)},"index":${maxIndex}}`,
           );
         }
-        if (from === index) {
-          return ok({ track: args.track, effect: args.effect, index }, false);
+        if ((!sameStrip || copy) && len >= STRIP_FX_MAX) {
+          return err(
+            "invalid_args",
+            `strip ${JSON.stringify(destId)} already has ${STRIP_FX_MAX} effects — the maximum. Remove one first with remove_effect: {"track":${JSON.stringify(destId)},"effect":"<effect_id>"}. Its fx chain: ${effectChainDesc(destStrip)}`,
+          );
         }
-        this.pendingLabel = `Move effect ${JSON.stringify(args.effect)} on ${target.label} to position ${index}`;
+        if (sameStrip && !copy && from === index) {
+          return ok({ track: destId, effect: args.effect, index }, false);
+        }
+
+        const fxCopy = clone(sourceStrip.fx[from]);
+        const sourceEffect = fxCopy.id;
+        if (copy) fxCopy.id = this.nextId();
+
+        // Like core: a compressor's sidechain edge follows the slot, so
+        // moving/copying it onto a track can close a dependency cycle.
+        if (fxCopy.kind === "compressor" && typeof fxCopy.sidechain === "string") {
+          const destTrackId = this.project.tracks.find((t) => t.id === destId)?.id;
+          if (destTrackId !== undefined) {
+            const tracksAfter = clone(this.project.tracks);
+            if (!copy) {
+              const src = tracksAfter.find((t) => t.id === args.track);
+              if (src !== undefined) {
+                src.strip.fx = src.strip.fx.filter((e) => e.id !== sourceEffect);
+              }
+            }
+            const dest = tracksAfter.find((t) => t.id === destTrackId);
+            if (dest !== undefined) {
+              dest.strip.fx.splice(Math.min(index, dest.strip.fx.length), 0, fxCopy);
+            }
+            const edges = sidechainEdges(tracksAfter);
+            const path = sidechainPath(edges, fxCopy.sidechain, destTrackId);
+            if (path !== null) {
+              const valid = this.project.tracks
+                .filter((t) => sidechainPath(edges, t.id, destTrackId) === null)
+                .map((t) => `${t.id} ("${t.name}")`)
+                .join(", ");
+              return err(
+                "sidechain_cycle",
+                `sidechain source "${fxCopy.sidechain}" on track "${destTrackId}" would close a cycle: ${destTrackId} → ${path.join(" → ")}. Clear one with set_compressor_sidechain source null, or pick another source — valid sources without a cycle: ${valid === "" ? "none — every track would close a cycle" : valid}`,
+              );
+            }
+          }
+        }
+
+        this.pendingLabel = sameStrip
+          ? `${copy ? "Copy" : "Move"} effect ${JSON.stringify(args.effect)} on ${destTarget.label} to position ${index}`
+          : `${copy ? "Copy" : "Move"} effect ${JSON.stringify(args.effect)} from ${sourceTarget.label} to ${destTarget.label} at position ${index}`;
         this.commit();
-        const [fx] = strip.fx.splice(from, 1);
-        strip.fx.splice(index, 0, fx);
-        return ok({ track: args.track, effect: args.effect, index }, true);
+
+        if (sameStrip && !copy) {
+          const [fx] = sourceStrip.fx.splice(from, 1);
+          sourceStrip.fx.splice(index, 0, fx);
+          return ok({ track: destId, effect: args.effect, index }, true);
+        }
+        if (!copy) {
+          sourceStrip.fx.splice(from, 1);
+          // Lanes live on their own track and cannot follow an effect to
+          // another strip; core drops them in the same commit.
+          const owner = this.project.tracks.find((t) => t.id === args.track);
+          if (owner !== undefined) {
+            owner.automation = (owner.automation ?? []).filter(
+              (l) =>
+                !(
+                  l.target.kind === "effect_param" &&
+                  l.target.effect === args.effect
+                ),
+            );
+          }
+        }
+        destStrip.fx.splice(index, 0, fxCopy);
+        return ok(
+          copy
+            ? {
+                track: destId,
+                effect: fxCopy.id,
+                source_effect: sourceEffect,
+                copied: true,
+                index,
+              }
+            : { track: destId, effect: fxCopy.id, index },
+          true,
+        );
       }
       case "set_effect_bypass": {
         const target = this.stripTarget(args.track);

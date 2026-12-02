@@ -2044,25 +2044,43 @@ pub enum Command {
         effect: String,
     },
 
-    /// Move an effect inside its strip's FX chain.
+    /// Move or copy an effect in a mixer strip's FX chain.
     ///
-    /// `track`: which strip — same addressing as `add_effect`.
+    /// `track`: the source strip — same addressing as `add_effect`.
     /// `effect`: id of an effect on that strip (an unknown id errors
-    /// and lists the strip's effect ids). `index`: new position in
-    /// the chain, 0–<chain length>−1 (the last index is the end of
-    /// the chain); an out-of-range index errors stating the range.
-    /// Moving to the position it already holds is a no-op:
-    /// `changed:false`, no undo step. Returns
-    /// `{"track":"<arg>","effect":"<id>","index":<pos>}`. Undoable.
+    /// and lists the strip's effect ids). `to_track`: optional
+    /// destination strip (a track id, a return-bus id, or `"master"`;
+    /// default the source strip). `copy`: optional `true` to leave the
+    /// source in place and insert a duplicate with a new effect id;
+    /// omit or pass `false` to move it. `index`: for a same-strip move,
+    /// the final position in the chain, 0–<chain length>−1; for a copy
+    /// or a cross-strip move, the insertion position in the destination
+    /// chain, 0–<destination chain length> (the chain length appends at
+    /// the end). An out-of-range index errors stating the range. Moving
+    /// to the position the effect already holds is a no-op:
+    /// `changed:false`, no undo step. A copy or cross-strip move keeps
+    /// the effect's params, bypass state and hosted-plugin state; a copy
+    /// returns the new id as `effect` plus the source id as
+    /// `source_effect`. Automation lanes stay with the source strip: a
+    /// cross-strip move drops lanes that targeted the moved effect, and
+    /// a copy starts without lanes. Returns
+    /// `{"track":"<destination>","effect":"<id>","index":<pos>}`.
+    /// Undoable.
     ///
-    /// Example: `{"cmd":"move_effect","args":{"track":"t3f9k1","effect":"e4k2n9","index":0}}`
+    /// Example: `{"cmd":"move_effect","args":{"track":"t3f9k1","effect":"e4k2n9","to_track":"master","index":0}}`
     MoveEffect {
-        /// A track id, a return-bus id, or `"master"`.
+        /// A track id, a return-bus id, or `"master"`: the source strip.
         track: String,
         /// Id of an effect on that strip.
         effect: String,
-        /// New position in the chain, 0–<chain length>−1.
+        /// New position in the chain (see the command docs above).
         index: u64,
+        /// Optional destination strip; default is the source strip.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_track: Option<String>,
+        /// Optional `true` to copy instead of move.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy: Option<bool>,
     },
 
     /// Bypass or un-bypass an effect — a bypassed slot passes audio

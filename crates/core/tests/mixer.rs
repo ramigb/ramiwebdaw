@@ -13,8 +13,8 @@
 
 use loro::{Container, LoroMap, LoroMovableList, LoroValue, ValueOrContainer};
 use rdaw_core::{
-    Command, Core, EffectKind, Origin, PreviewParamTarget, ProjectDoc, Query, Strip,
-    MASTER_LIMITER_CEILING_DB,
+    AutomationTarget, Command, Core, EffectKind, Origin, PluginInfo, PreviewParamTarget,
+    ProjectDoc, Query, Strip, MASTER_LIMITER_CEILING_DB,
 };
 use serde_json::{json, Value};
 
@@ -871,6 +871,8 @@ fn remove_and_move_effect_roundtrip_and_undo() {
             track: track.clone(),
             effect: e3.clone(),
             index: 0,
+            to_track: None,
+            copy: None,
         },
     );
     assert_eq!(v["index"], json!(0));
@@ -901,6 +903,8 @@ fn remove_and_move_effect_roundtrip_and_undo() {
                 track: track.clone(),
                 effect: e3.clone(),
                 index: 3,
+                to_track: None,
+                copy: None,
             },
             user(),
         )
@@ -947,6 +951,246 @@ fn remove_and_move_effect_roundtrip_and_undo() {
         .map(|e| e["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, [e1.as_str(), e2.as_str(), e3.as_str()]);
+}
+
+#[test]
+fn move_plugin_effect_to_master_preserves_state_and_undoes() {
+    let mut core = Core::new();
+    let track = core.project().tracks[0].id.clone();
+    let uid = "0123456789ABCDEF0123456789ABCDEF".to_string();
+    core.set_plugins(vec![PluginInfo {
+        uid: uid.clone(),
+        name: "Testverb".to_string(),
+        vendor: "RamiWebDAW".to_string(),
+        instrument: false,
+    }]);
+    let fx = dispatch(
+        &mut core,
+        Command::AddPluginEffect {
+            track: track.clone(),
+            plugin: uid,
+            index: None,
+        },
+    )["effect_id"]
+        .as_str()
+        .expect("effect_id")
+        .to_string();
+    core.store_plugin_state(&fx, "plugin-state", &user())
+        .expect("store plugin state");
+    dispatch(
+        &mut core,
+        Command::SetPluginParam {
+            id: fx.clone(),
+            param: "7".to_string(),
+            value: 0.25,
+        },
+    );
+
+    let v = dispatch(
+        &mut core,
+        Command::MoveEffect {
+            track: track.clone(),
+            effect: fx.clone(),
+            index: 0,
+            to_track: Some("master".to_string()),
+            copy: None,
+        },
+    );
+    assert_eq!(v["track"], json!("master"));
+    assert_eq!(v["effect"], json!(fx));
+
+    let project = core.project();
+    let source = project
+        .tracks
+        .iter()
+        .find(|t| t.id == track)
+        .expect("source track");
+    assert!(
+        !source.strip.fx.iter().any(|e| e.id == fx),
+        "the move removes the source slot"
+    );
+    let moved = &project.master.fx[0];
+    assert_eq!(moved.id, fx);
+    assert_eq!(moved.params.get("7"), Some(&0.25));
+    assert_eq!(
+        moved.plugin.as_ref().and_then(|p| p.state.as_deref()),
+        Some("plugin-state"),
+        "the hosted plugin's saved state travels with the slot"
+    );
+
+    dispatch(&mut core, Command::Undo {});
+    let project = core.project();
+    let source = project
+        .tracks
+        .iter()
+        .find(|t| t.id == track)
+        .expect("source track");
+    assert!(source.strip.fx.iter().any(|e| e.id == fx));
+    assert!(!project.master.fx.iter().any(|e| e.id == fx));
+}
+
+#[test]
+fn copy_plugin_effect_leaves_source_and_clones_state() {
+    let mut core = Core::new();
+    let track = core.project().tracks[0].id.clone();
+    let uid = "FEDCBA9876543210FEDCBA9876543210".to_string();
+    core.set_plugins(vec![PluginInfo {
+        uid: uid.clone(),
+        name: "Testcho".to_string(),
+        vendor: "RamiWebDAW".to_string(),
+        instrument: false,
+    }]);
+    let fx = dispatch(
+        &mut core,
+        Command::AddPluginEffect {
+            track: track.clone(),
+            plugin: uid,
+            index: None,
+        },
+    )["effect_id"]
+        .as_str()
+        .expect("effect_id")
+        .to_string();
+    core.store_plugin_state(&fx, "copy-me", &user())
+        .expect("store plugin state");
+    let master_len = core.project().master.fx.len() as u64;
+
+    let v = dispatch(
+        &mut core,
+        Command::MoveEffect {
+            track: track.clone(),
+            effect: fx.clone(),
+            index: master_len,
+            to_track: Some("master".to_string()),
+            copy: Some(true),
+        },
+    );
+    assert_eq!(v["copied"], json!(true));
+    assert_eq!(v["source_effect"], json!(fx));
+    let copied = v["effect"].as_str().expect("new effect id").to_string();
+    assert_ne!(copied, fx);
+    assert_eq!(v["index"], json!(master_len));
+
+    let project = core.project();
+    let source = project
+        .tracks
+        .iter()
+        .find(|t| t.id == track)
+        .expect("source track");
+    assert!(source.strip.fx.iter().any(|e| e.id == fx));
+    let copy = project
+        .master
+        .fx
+        .iter()
+        .find(|e| e.id == copied)
+        .expect("copied effect on master");
+    assert_eq!(
+        copy.plugin.as_ref().and_then(|p| p.state.as_deref()),
+        Some("copy-me")
+    );
+}
+
+#[test]
+fn cross_track_move_drops_effect_lanes_and_undo_restores_them() {
+    let mut core = Core::new();
+    let source = core.project().tracks[0].id.clone();
+    let dest = add_track(&mut core, "Keys");
+    let comp = add_fx(&mut core, &source, "compressor");
+    let lane = dispatch(
+        &mut core,
+        Command::AddAutomationLane {
+            track: source.clone(),
+            target: AutomationTarget::EffectParam {
+                effect: comp.clone(),
+                param: "threshold_db".to_string(),
+            },
+        },
+    )["lane_id"]
+        .as_str()
+        .expect("lane_id")
+        .to_string();
+
+    dispatch(
+        &mut core,
+        Command::MoveEffect {
+            track: source.clone(),
+            effect: comp.clone(),
+            index: 0,
+            to_track: Some(dest.clone()),
+            copy: None,
+        },
+    );
+    let project = core.project();
+    let source_track = project
+        .tracks
+        .iter()
+        .find(|t| t.id == source)
+        .expect("source track");
+    assert!(
+        source_track.automation.is_empty(),
+        "lanes cannot follow an effect across strips: {:?}",
+        source_track.automation
+    );
+    assert!(project
+        .tracks
+        .iter()
+        .find(|t| t.id == dest)
+        .expect("dest track")
+        .strip
+        .fx
+        .iter()
+        .any(|e| e.id == comp));
+
+    // The lane drop shared the move's commit: one undo restores the
+    // effect on the source strip and the lane targeting it.
+    dispatch(&mut core, Command::Undo {});
+    let source_track = core
+        .project()
+        .tracks
+        .into_iter()
+        .find(|t| t.id == source)
+        .expect("source track");
+    assert!(source_track.strip.fx.iter().any(|e| e.id == comp));
+    assert!(source_track.automation.iter().any(|l| l.id == lane));
+}
+
+#[test]
+fn moving_sidechained_compressor_onto_its_source_is_rejected() {
+    let mut core = Core::new();
+    let t1 = core.project().tracks[0].id.clone();
+    let t2 = add_track(&mut core, "Bass");
+    let comp = add_fx(&mut core, &t1, "compressor");
+    dispatch(
+        &mut core,
+        Command::SetCompressorSidechain {
+            track: t1.clone(),
+            effect: comp.clone(),
+            source: Some(t2.clone()),
+        },
+    );
+
+    let e = core
+        .dispatch(
+            Command::MoveEffect {
+                track: t1.clone(),
+                effect: comp.clone(),
+                index: 0,
+                to_track: Some(t2.clone()),
+                copy: None,
+            },
+            user(),
+        )
+        .expect_err("moving the compressor onto its own sidechain source closes a cycle");
+    assert_eq!(e.code, "sidechain_cycle");
+    assert!(e.message.contains(&t2), "names the cycle: {}", e.message);
+    assert!(
+        ctx_fx(&context(&core), &t1)
+            .as_array()
+            .expect("fx")
+            .iter()
+            .any(|f| f["id"] == json!(comp)),
+        "the rejected move changes nothing"
+    );
 }
 
 #[test]

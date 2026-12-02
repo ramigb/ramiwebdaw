@@ -68,12 +68,21 @@ interface CtxReply {
     tracks?: {
       id?: string;
       name?: string;
-      strip?: { sends?: Record<string, number> };
+      strip?: {
+        sends?: Record<string, number>;
+        fx?: { id?: string; kind?: string }[];
+      };
     }[];
     returns?: { id?: string; name?: string }[];
     patterns?: Record<string, unknown>;
   };
+  view?: { selection?: string[] };
 }
+
+const fxIds = (ctx: CtxReply, trackId: string): string[] =>
+  (ctx.project.tracks?.find((t) => t.id === trackId)?.strip?.fx ?? []).flatMap(
+    (f) => (typeof f.id === "string" ? [f.id] : []),
+  );
 
 test("reverb send moves the Reverb return meter", async ({ page }) => {
   test.setTimeout(60_000);
@@ -177,6 +186,127 @@ test("reverb send moves the Reverb return meter", async ({ page }) => {
     // Leave the shared engine as found — stopped, fresh default
     // project — so later specs see their clean slate.
     await engine(page, { cmd: "stop", args: {} }).catch(() => {});
+    await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+    await engine(page, { cmd: "new_project", args: {} }).catch(() => {});
+  }
+});
+
+// Mixer FX management story: a track strip can be selected, an insert
+// drags across strips, Shift-drag copies it back with a fresh id, and a
+// drag inside one chain reorders it. Setup/truth use the engine ws; the
+// select and every drag are real pointer gestures in the Mixer.
+test("select a mixer strip, then drag FX to move, shift-copy and reorder", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await page.goto("/");
+  await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+  await engine(page, { cmd: "new_project", args: {} });
+  await page.goto("/");
+  await expect(page.getByTestId("playlist")).toBeVisible();
+
+  try {
+    const ctx0 = (await engine(page, {
+      query: "get_context",
+      args: {},
+    })) as CtxReply;
+    const drums = ctx0.project.tracks?.[0]?.id;
+    expect(drums, "seeded project has a Drums track").toBeTruthy();
+
+    const keysReply = (await engine(page, {
+      cmd: "add_track",
+      args: { kind: "instrument", name: "Keys" },
+    })) as { track_id?: string };
+    const keys = keysReply.track_id;
+    expect(keys, "add_track returns the Keys track id").toBeTruthy();
+
+    const addFx = async (kind: string) => {
+      const reply = (await engine(page, {
+        cmd: "add_effect",
+        args: { track: drums, kind },
+      })) as { effect_id?: string };
+      expect(reply.effect_id, `add_effect ${kind}`).toBeTruthy();
+      return reply.effect_id!;
+    };
+    const eq = await addFx("eq");
+    const comp = await addFx("compressor");
+
+    await page.keyboard.press("F9");
+    await expect(page.getByTestId("mixer")).toBeVisible();
+
+    // Clicking the strip name selects it in core view state.
+    await page.getByTestId(`strip-select-${drums}`).click();
+    await expect(page.getByTestId(`strip-select-${drums}`)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    const selectedCtx = (await engine(page, {
+      query: "get_context",
+      args: {},
+    })) as CtxReply;
+    expect(selectedCtx.view?.selection).toEqual([drums]);
+
+    const dragFx = async (
+      effectId: string,
+      destStrip: string,
+      opts: { shift?: boolean } = {},
+    ) => {
+      const name = page.getByTestId(`fx-${effectId}`).locator(".fx-name");
+      await name.scrollIntoViewIfNeeded();
+      const from = await name.boundingBox();
+      const dest = page.getByTestId(`fx-chain-${destStrip}`);
+      const to = await dest.boundingBox();
+      expect(from && to, "fx source and destination boxes").toBeTruthy();
+      if (opts.shift === true) await page.keyboard.down("Shift");
+      try {
+        await page.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(
+          to!.x + to!.width / 2,
+          to!.y + to!.height - 5,
+          { steps: 12 },
+        );
+        await expect(dest).toHaveClass(/fx-drop-hover/);
+        await page.mouse.up();
+      } finally {
+        if (opts.shift === true) await page.keyboard.up("Shift");
+      }
+    };
+
+    // Drag EQ from Drums onto Keys: the same effect id leaves the
+    // source chain and lands in the destination chain.
+    await dragFx(eq, keys!);
+    await expect(page.getByTestId(`fx-chain-${keys}`)).toContainText("EQ");
+    let ctx = (await engine(page, {
+      query: "get_context",
+      args: {},
+    })) as CtxReply;
+    expect(fxIds(ctx, drums!), `drums after move: ${fxIds(ctx, drums!)}`).not.toContain(eq);
+    expect(fxIds(ctx, keys!), `keys after move: ${fxIds(ctx, keys!)}`).toContain(eq);
+
+    // Shift-dragging it back copies it: Keys keeps the original slot,
+    // Drums gets a duplicate under a fresh effect id.
+    await dragFx(eq, drums!, { shift: true });
+    ctx = (await engine(page, {
+      query: "get_context",
+      args: {},
+    })) as CtxReply;
+    expect(fxIds(ctx, keys!)).toContain(eq);
+    const drumsFx = ctx.project.tracks?.find((t) => t.id === drums)?.strip?.fx ?? [];
+    const copiedEq = drumsFx.find((f) => f.kind === "eq")?.id;
+    expect(copiedEq, "drums has the copied EQ").toBeTruthy();
+    expect(copiedEq).not.toBe(eq);
+
+    // Dragging the compressor below the copied EQ reorders the chain:
+    // [compressor, eq-copy] becomes [eq-copy, compressor].
+    expect(fxIds(ctx, drums!)).toEqual([comp, copiedEq]);
+    await dragFx(comp, drums!);
+    ctx = (await engine(page, {
+      query: "get_context",
+      args: {},
+    })) as CtxReply;
+    expect(fxIds(ctx, drums!)).toEqual([copiedEq, comp]);
+  } finally {
     await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
     await engine(page, { cmd: "new_project", args: {} }).catch(() => {});
   }

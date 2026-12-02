@@ -1432,15 +1432,23 @@ export type Command =
   | {
       args: {
         /**
+         * Optional `true` to copy instead of move.
+         */
+        copy?: boolean | null;
+        /**
          * Id of an effect on that strip.
          */
         effect: string;
         /**
-         * New position in the chain, 0–<chain length>−1.
+         * New position in the chain (see the command docs above).
          */
         index: number;
         /**
-         * A track id, a return-bus id, or `"master"`.
+         * Optional destination strip; default is the source strip.
+         */
+        to_track?: string | null;
+        /**
+         * A track id, a return-bus id, or `"master"`: the source strip.
          */
         track: string;
         [k: string]: unknown;
