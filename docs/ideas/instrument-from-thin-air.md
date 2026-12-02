@@ -1,7 +1,7 @@
 # Instrument from thin air
 
 **Status:** idea + MVP experiment (branch `claude/thin-air-mvp`). Rami + Claude, 2026-12-01.
-Grew out of Layla's "Instrument Performance Engine" prompt; this note replaces it as the plan.
+Grew out of the "Instrument Performance Engine" prompt by Layla (Rami's personalized GPT harness); this note replaces it as the plan.
 
 ## The bet
 Rami asks Suno for "a Balkan beat" and Suno picks the instrument and the playing style from its training data.
