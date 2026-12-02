@@ -6425,22 +6425,36 @@
       "name": "remove_effect"
     },
     {
-      "description": "Move an effect inside its strip's FX chain.\n\n`track`: which strip — same addressing as `add_effect`.\n`effect`: id of an effect on that strip (an unknown id errors\nand lists the strip's effect ids). `index`: new position in\nthe chain, 0–<chain length>−1 (the last index is the end of\nthe chain); an out-of-range index errors stating the range.\nMoving to the position it already holds is a no-op:\n`changed:false`, no undo step. Returns\n`{\"track\":\"<arg>\",\"effect\":\"<id>\",\"index\":<pos>}`. Undoable.\n\nExample: `{\"cmd\":\"move_effect\",\"args\":{\"track\":\"t3f9k1\",\"effect\":\"e4k2n9\",\"index\":0}}`",
+      "description": "Move or copy an effect in a mixer strip's FX chain.\n\n`track`: the source strip — same addressing as `add_effect`.\n`effect`: id of an effect on that strip (an unknown id errors\nand lists the strip's effect ids). `to_track`: optional\ndestination strip (a track id, a return-bus id, or `\"master\"`;\ndefault the source strip). `copy`: optional `true` to leave the\nsource in place and insert a duplicate with a new effect id;\nomit or pass `false` to move it. `index`: for a same-strip move,\nthe final position in the chain, 0–<chain length>−1; for a copy\nor a cross-strip move, the insertion position in the destination\nchain, 0–<destination chain length> (the chain length appends at\nthe end). An out-of-range index errors stating the range. Moving\nto the position the effect already holds is a no-op:\n`changed:false`, no undo step. A copy or cross-strip move keeps\nthe effect's params, bypass state and hosted-plugin state; a copy\nreturns the new id as `effect` plus the source id as\n`source_effect`. Automation lanes stay with the source strip: a\ncross-strip move drops lanes that targeted the moved effect, and\na copy starts without lanes. Returns\n`{\"track\":\"<destination>\",\"effect\":\"<id>\",\"index\":<pos>}`.\nUndoable.\n\nExample: `{\"cmd\":\"move_effect\",\"args\":{\"track\":\"t3f9k1\",\"effect\":\"e4k2n9\",\"to_track\":\"master\",\"index\":0}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "copy": {
+            "description": "Optional `true` to copy instead of move.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "effect": {
             "description": "Id of an effect on that strip.",
             "type": "string"
           },
           "index": {
-            "description": "New position in the chain, 0–<chain length>−1.",
+            "description": "New position in the chain (see the command docs above).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
           },
+          "to_track": {
+            "description": "Optional destination strip; default is the source strip.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "track": {
-            "description": "A track id, a return-bus id, or `\"master\"`.",
+            "description": "A track id, a return-bus id, or `\"master\"`: the source strip.",
             "type": "string"
           }
         },

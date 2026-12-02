@@ -49,7 +49,7 @@ import {
   freePadKey,
   kindOf,
 } from "./trackActions";
-import { openPatternTarget } from "./openPattern";
+import { openPatternTarget, viewState } from "./openPattern";
 import {
   AudioWaveform,
   ChevronDown,
@@ -876,10 +876,15 @@ export default function Browser(props: {
   );
 
   // An instrument becomes a new track; an effect goes on the selected
-  // track (the master when none is), and the Mixer opens to show it.
+  // mixer track (the master when none is), and the Mixer opens to show it.
+  const selectedMixerTrack = (ctx: ProjectContext | undefined): string | null => {
+    const selection = viewState(ctx)?.selection ?? [];
+    const tracks = ctx?.project.tracks ?? [];
+    return selection.find((id) => tracks.some((t) => t.id === id)) ?? null;
+  };
   const addPlugin = (p: InstalledPlugin) => {
     const ctx = props.context?.();
-    const strip = openPatternTarget(ctx).trackId ?? "master";
+    const strip = selectedMixerTrack(ctx) ?? "master";
     const done = p.instrument
       ? addPluginTrack(props.transport, p).then((id) =>
           focusTrack(props.transport, ctx, id),

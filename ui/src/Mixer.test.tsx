@@ -9,6 +9,7 @@ import { FakeTransport } from "./transport/fake";
 
 afterEach(() => {
   cleanup();
+  delete (document as Partial<Document>).elementFromPoint;
   // The peers store is module-level — drop any session a test bound.
   bindPeers(null);
 });
@@ -85,7 +86,7 @@ describe("mixer view", () => {
     const order = [...container.querySelectorAll("[data-testid^='strip-']")]
       .map((el) => el.getAttribute("data-testid"))
       .filter(
-        (id) => !/^(strip-(volume|pan|mute|solo|fx|meter)-)/.test(id ?? ""),
+        (id) => !/^(strip-(volume|pan|mute|solo|fx|meter|select)-)/.test(id ?? ""),
       );
     expect(order).toEqual([
       `strip-${a}`,
@@ -104,6 +105,195 @@ describe("mixer view", () => {
     // display name once list_effect_kinds lands.
     await waitFor(() =>
       expect(getByTestId("strip-master").textContent).toContain("Limiter"),
+    );
+  });
+
+  it("clicking a track strip selects it in core view state; clicking again clears the selection", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport, "Bass");
+    const { getByTestId } = await renderMixer(transport);
+
+    fireEvent.click(getByTestId(`strip-select-${track}`));
+    // Context updates re-parse the strip rows, so re-query the button
+    // instead of holding a node the For loop may have replaced.
+    await waitFor(() =>
+      expect(
+        getByTestId(`strip-select-${track}`).getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+    expect(getByTestId(`strip-${track}`).hasAttribute("data-selected")).toBe(
+      true,
+    );
+    let ctx = (await transport.query({
+      query: "get_context",
+      args: {},
+    })) as { view?: { selection?: string[] } };
+    expect(ctx.view?.selection).toEqual([track]);
+
+    fireEvent.click(getByTestId(`strip-select-${track}`));
+    await waitFor(() =>
+      expect(
+        getByTestId(`strip-select-${track}`).getAttribute("aria-pressed"),
+      ).toBe("false"),
+    );
+    ctx = (await transport.query({
+      query: "get_context",
+      args: {},
+    })) as { view?: { selection?: string[] } };
+    expect(ctx.view?.selection).toEqual([]);
+
+    // Empty strip space selects too — controls inside the strip keep
+    // their own click behavior.
+    fireEvent.click(getByTestId(`strip-${track}`));
+    await waitFor(() =>
+      expect(
+        getByTestId(`strip-select-${track}`).getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+  });
+
+  const pointer = (type: string, x: number, y: number, shiftKey = false) =>
+    new MouseEvent(type, {
+      clientX: x,
+      clientY: y,
+      button: 0,
+      shiftKey,
+    }) as PointerEvent;
+
+  const dragFx = (
+    name: Element,
+    target: HTMLElement,
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+    shiftKey = false,
+  ) => {
+    document.elementFromPoint = vi.fn(() => target);
+    fireEvent.pointerDown(name, {
+      clientX: from.x,
+      clientY: from.y,
+      button: 0,
+    });
+    window.dispatchEvent(pointer("pointermove", to.x, to.y, shiftKey));
+    window.dispatchEvent(pointer("pointerup", to.x, to.y, shiftKey));
+    // A real pointer drag ends in one click, which the drag helper
+    // suppresses. jsdom doesn't synthesize it, so dispatch it here —
+    // otherwise the one-shot suppressor would swallow the next test's click.
+    window.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  };
+
+  it("dragging an effect onto another track moves it there with one move_effect command", async () => {
+    const transport = new FakeTransport();
+    const a = await addTrack(transport, "Bass");
+    const b = await addTrack(transport, "Keys");
+    const { effect_id: eqId } = await dispatch(transport, {
+      cmd: "add_effect",
+      args: { track: a, kind: "eq" },
+    });
+    const eq = eqId as string;
+    await dispatch(transport, {
+      cmd: "add_effect",
+      args: { track: b, kind: "reverb" },
+    });
+    const { getByTestId } = await renderMixer(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const name = getByTestId(`fx-${eq}`).querySelector(".fx-name");
+    expect(name).not.toBeNull();
+    dragFx(
+      name!,
+      getByTestId(`fx-chain-${b}`),
+      { x: 0, y: 0 },
+      { x: 40, y: 30 },
+    );
+
+    await waitFor(() => {
+      expect(
+        getByTestId(`fx-chain-${b}`).querySelector(`[data-testid='fx-${eq}']`),
+      ).not.toBeNull();
+    });
+    expect(
+      getByTestId(`fx-chain-${a}`).querySelector(`[data-testid='fx-${eq}']`),
+    ).toBeNull();
+    const moves = spy.mock.calls.filter(
+      ([c]) => (c as { cmd?: string }).cmd === "move_effect",
+    );
+    expect(moves).toHaveLength(1);
+    expect(moves[0][0]).toEqual({
+      cmd: "move_effect",
+      args: { track: a, effect: eq, to_track: b, index: 1 },
+    });
+  });
+
+  it("shift-dragging an effect onto another track copies it and leaves the source", async () => {
+    const transport = new FakeTransport();
+    const a = await addTrack(transport, "Bass");
+    const b = await addTrack(transport, "Keys");
+    const { effect_id: eqId } = await dispatch(transport, {
+      cmd: "add_effect",
+      args: { track: a, kind: "eq" },
+    });
+    const eq = eqId as string;
+    const { getByTestId } = await renderMixer(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const name = getByTestId(`fx-${eq}`).querySelector(".fx-name");
+    expect(name).not.toBeNull();
+    dragFx(
+      name!,
+      getByTestId(`fx-chain-${b}`),
+      { x: 0, y: 0 },
+      { x: 40, y: 30 },
+      true,
+    );
+
+    await waitFor(() => {
+      const copies = getByTestId(`fx-chain-${b}`).querySelectorAll(".fx");
+      expect(copies.length).toBe(1);
+    });
+    expect(
+      getByTestId(`fx-chain-${a}`).querySelector(`[data-testid='fx-${eq}']`),
+    ).not.toBeNull();
+    const moves = spy.mock.calls.filter(
+      ([c]) => (c as { cmd?: string }).cmd === "move_effect",
+    );
+    expect(moves).toHaveLength(1);
+    expect(moves[0][0]).toEqual({
+      cmd: "move_effect",
+      args: { track: a, effect: eq, to_track: b, index: 0, copy: true },
+    });
+  });
+
+  it("dragging an effect lower in the same chain reorders it", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport, "Bass");
+    const { effect_id: eqId } = await dispatch(transport, {
+      cmd: "add_effect",
+      args: { track, kind: "eq" },
+    });
+    const { effect_id: reverbId } = await dispatch(transport, {
+      cmd: "add_effect",
+      args: { track, kind: "reverb" },
+    });
+    const eq = eqId as string;
+    const reverb = reverbId as string;
+    const { getByTestId } = await renderMixer(transport);
+
+    const chain = () =>
+      [...getByTestId(`fx-chain-${track}`).querySelectorAll("[data-fx-slot]")]
+        .map((el) => el.getAttribute("data-testid"));
+    expect(chain()).toEqual([`fx-${eq}`, `fx-${reverb}`]);
+
+    const name = getByTestId(`fx-${eq}`).querySelector(".fx-name");
+    expect(name).not.toBeNull();
+    dragFx(
+      name!,
+      getByTestId(`fx-chain-${track}`),
+      { x: 0, y: 0 },
+      { x: 4, y: 30 },
+    );
+
+    await waitFor(() =>
+      expect(chain()).toEqual([`fx-${reverb}`, `fx-${eq}`]),
     );
   });
 
