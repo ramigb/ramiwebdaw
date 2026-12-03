@@ -2722,7 +2722,12 @@ export default function Playlist(props: {
       });
       return;
     }
-    const to = tracks().find((t) => t.id === pasteTrack());
+    // A selection spread over tracks pastes onto those same tracks.
+    const srcIds = new Set(
+      clips.map((c) => tracks().find((t) => t.clips.some((x) => x.id === c.id))?.id),
+    );
+    const to =
+      srcIds.size === 1 ? tracks().find((t) => t.id === pasteTrack()) : undefined;
     if (to !== undefined && clips.some((c) => (c.kind === "audio") !== to.audio)) {
       setError({
         text: to.audio
@@ -2741,13 +2746,17 @@ export default function Playlist(props: {
       setError(uiError("paste the clips", e));
       return;
     }
+    const delta = snapTick(ph) - Math.min(...clips.map((c) => c.start));
+    const onSelf = to === undefined || srcIds.has(to.id);
     const args = {
       clips: clips.map((c) => c.id),
-      delta: snapTick(ph) - Math.min(...clips.map((c) => c.start)),
+      // A copy right on top of its original would hide (and double the
+      // notes): it lands right after the selection instead, like Duplicate.
+      ...(delta === 0 && onSelf && !cb.cut ? {} : { delta }),
       ...(to === undefined ? {} : { track: to.id }),
     };
     if (cb.cut) {
-      run({ cmd: "move_clips", args }, () => setClipboard(null));
+      run({ cmd: "move_clips", args: { ...args, delta } }, () => setClipboard(null));
       return;
     }
     run({ cmd: "duplicate_clips", args }, (r) => {
@@ -3792,7 +3801,7 @@ export default function Playlist(props: {
                     data-track-id={track.id}
                     title={
                       track.instrument
-                        ? "Double-click to place the track's latest pattern as a clip; click a clip to select it, drag it to move, drag an edge to trim. Drag on empty space to select several clips; Ctrl+A selects all."
+                        ? "Double-click to place the track's latest pattern as a clip; click a clip to select it, drag it to move (onto another track's lane to move it there), drag an edge to trim. Drag on empty space to select several clips; Ctrl+A selects all."
                         : undefined
                     }
                     onMouseDown={onLaneMouseDown}
@@ -3842,8 +3851,8 @@ export default function Playlist(props: {
                             }}
                             title={
                               clip.kind === "audio"
-                                ? `${clipName(clip)} — audio clip: click to select, drag to move, drag an edge to trim, Alt+click to split.`
-                                : `${clipName(clip)} — click to select, drag to move, drag an edge to trim, Alt+click to split, double-click to edit in Steps or Piano.`
+                                ? `${clipName(clip)} — audio clip: click to select, drag to move (also onto another audio track), drag an edge to trim, Alt+click to split.`
+                                : `${clipName(clip)} — click to select, drag to move (also onto another track), drag an edge to trim, Alt+click to split, double-click to edit in Steps or Piano.`
                             }
                             onMouseDown={(e) => onClipMouseDown(e, clip)}
                             onDblClick={(e) => onClipDblClick(e, clip, track)}

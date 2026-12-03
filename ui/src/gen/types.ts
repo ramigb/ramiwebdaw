@@ -611,7 +611,7 @@ export type Command =
          */
         clips: string[];
         /**
-         * Ticks added to every clip's start.
+         * Ticks added to each start.
          */
         delta: number;
         track?: string | null;

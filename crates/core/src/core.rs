@@ -8100,31 +8100,31 @@ impl Core {
             })
             .collect();
         let count = writes.len();
+        let label = match dest.and_then(|d| project.tracks.iter().find(|t| t.id == d)) {
+            Some(t) => format!("Move {count} clip(s) by {delta} ticks to \"{}\"", t.name),
+            None => format!("Move {count} clip(s) by {delta} ticks"),
+        };
         let dest = dest.map(str::to_string);
-        self.commit(
-            origin.clone(),
-            &format!("Move {count} clip(s) by {delta} ticks"),
-            move |root| {
-                if let Some(p) = &plan {
-                    p.write_slots(root)?;
-                }
-                for (cid, start, carried) in &writes {
-                    match (carried, &plan, &dest) {
-                        (Some(c), Some(p), Some(d)) => {
-                            if let Some((list, i)) = clip_position(root, cid)? {
-                                list.delete(i, 1)?;
-                            }
-                            let c = p.retarget(c);
-                            push_clip_to_list(&clips_container(root, d)?, &c, cid, *start as u64)?;
+        self.commit(origin.clone(), &label, move |root| {
+            if let Some(p) = &plan {
+                p.write_slots(root)?;
+            }
+            for (cid, start, carried) in &writes {
+                match (carried, &plan, &dest) {
+                    (Some(c), Some(p), Some(d)) => {
+                        if let Some((list, i)) = clip_position(root, cid)? {
+                            list.delete(i, 1)?;
                         }
-                        _ => {
-                            clip_map(root, cid)?.insert("start", *start)?;
-                        }
+                        let c = p.retarget(c);
+                        push_clip_to_list(&clips_container(root, d)?, &c, cid, *start as u64)?;
+                    }
+                    _ => {
+                        clip_map(root, cid)?.insert("start", *start)?;
                     }
                 }
-                Ok(())
-            },
-        )?;
+            }
+            Ok(())
+        })?;
         Ok(DispatchOk {
             value: json!({ "moved": count }),
             changed: true,

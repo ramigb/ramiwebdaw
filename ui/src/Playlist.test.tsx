@@ -830,6 +830,30 @@ describe("playlist clip gestures", () => {
     expect(getByTestId("playlist").querySelector(".field-error")).toBeNull();
   });
 
+  it("a copy spread over two tracks pastes onto those same tracks", async () => {
+    const transport = new FakeTransport();
+    const a = await seedClip(transport, { start: BAR });
+    const b = await seedClip(transport, { start: BAR });
+    const { getByTestId, container } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${a.clip}`), { clientX: 10, button: 0 });
+    fireEvent.mouseUp(window, { clientX: 10 });
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${b.clip}`), { clientX: 10, button: 0, shiftKey: true });
+    fireEvent.mouseUp(window, { clientX: 10 });
+    fireEvent.click(getByTestId("clip-copy"));
+    const lane = container.querySelector(`.pl-lane-clips[data-track-id="${a.track}"]`)!;
+    fireEvent.mouseDown(lane, { clientX: 300, button: 0 });
+    fireEvent.mouseUp(window, { clientX: 300 });
+    fireEvent.click(getByTestId("clip-paste"));
+    await waitFor(() =>
+      expect(callsOf(spy, "duplicate_clips")[0]?.[0]).toEqual({
+        cmd: "duplicate_clips",
+        args: { clips: [a.clip, b.clip], delta: -BAR },
+      }),
+    );
+  });
+
   it("Cut then Paste moves the clip; pasting audio onto an instrument track says why not", async () => {
     const transport = new FakeTransport();
     const { clip } = await seedClip(transport);

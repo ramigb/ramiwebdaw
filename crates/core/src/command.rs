@@ -893,7 +893,7 @@ pub enum Command {
         len: Option<u64>,
     },
 
-    /// Move clips on their tracks' timelines.
+    /// Move clips in time or to another track.
     ///
     /// `clips`: ids of existing clips — clip ids are unique across
     /// tracks (`get_track` → `track.clips[].id`); unknown ids error
@@ -913,7 +913,7 @@ pub enum Command {
     MoveClips {
         /// Ids of the clips to move; at least one required.
         clips: Vec<String>,
-        /// Ticks added to every clip's start.
+        /// Ticks added to each start.
         delta: i64,
         #[serde(default)]
         track: Option<String>,
@@ -975,7 +975,7 @@ pub enum Command {
         at: u64,
     },
 
-    /// Duplicate clips, linked to the same slots.
+    /// Duplicate clips, here or on another track.
     ///
     /// `clips`: ids of existing clips (clip ids are unique across
     /// tracks; unknown ids error and list the valid clip ids grouped
