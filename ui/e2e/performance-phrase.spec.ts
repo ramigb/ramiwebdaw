@@ -76,6 +76,18 @@ test("phrase buttons perform a whole melody at once", async ({ page }) => {
   expect((await perf())[added.note_ids[3]].bend?.length).toBe(2);
   await shot(page, "performance-phrase-buttons");
 
+  // With the Agent panel open the row is narrower; Push must stay clickable.
+  await page.getByTestId("agent-buddy").click();
+  const push = page.getByTestId("piano-phrase-push");
+  const pbox = (await push.boundingBox())!;
+  const pushHit = await page.evaluate(
+    ([x, y]) => document.elementFromPoint(x, y)?.getAttribute("data-testid"),
+    [pbox.x + pbox.width / 2, pbox.y + pbox.height / 2],
+  );
+  await shot(page, "performance-phrase-buttons-agent-open");
+  expect(pushHit).toBe("piano-phrase-push");
+  await page.getByTestId("agent-buddy").click();
+
   await page.keyboard.press("Control+z");
   await expect
     .poll(async () => (await perf())[added.note_ids[0]]?.shift_ms)

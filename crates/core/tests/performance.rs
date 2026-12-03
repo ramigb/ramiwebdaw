@@ -388,6 +388,25 @@ fn phrase_gestures_expand_merge_and_undo() {
 #[test]
 fn phrase_on_a_sampler_warns_bends_are_silent() {
     let (mut core, pat, _) = setup();
+    let shift = core
+        .dispatch(
+            Command::SetPerformance {
+                pattern: pat.clone(),
+                notes: vec![],
+                on: None,
+                phrase: Some(
+                    serde_json::from_value(json!({ "gestures": [{ "type": "shift", "ms": 20 }] }))
+                        .unwrap(),
+                ),
+            },
+            user(),
+        )
+        .unwrap()
+        .value;
+    assert!(
+        shift.get("warning").is_none(),
+        "timing is heard on a sampler: {shift}"
+    );
     let r = core
         .dispatch(
             Command::SetPerformance {

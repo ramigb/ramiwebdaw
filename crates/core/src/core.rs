@@ -7470,10 +7470,16 @@ impl Core {
         let label = format!("Set performance of \"{}\"", pat.name);
         let mut value = json!({ "performed": perf.len(), "on": on_now });
         if let Some(v) = phrase_value {
-            value["phrase"] = v;
-            if timing_only(&project, &pat_id) {
+            let silent = ["scoop", "fall", "vibrato"].iter().any(|k| {
+                v["touched"]
+                    .get(*k)
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+            });
+            if silent && timing_only(&project, &pat_id) {
                 value["warning"] = json!("this pattern plays on a sampler: only shift and gate are heard; scoop, fall and vibrato are stored but silent");
             }
+            value["phrase"] = v;
         }
         self.commit(origin.clone(), &label, move |root| {
             let pm = pattern_map(root, &pat_id)?;

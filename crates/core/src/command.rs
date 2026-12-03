@@ -697,7 +697,8 @@ pub enum Command {
     /// `phrase`: gestures for many notes at once — `scoop`, `fall`,
     /// `shift`, `vibrato`, `gate` — on `all`, `phrase_starts` or
     /// `phrase_ends`. They merge into each note's gestures (a scoop keeps
-    /// a fall and vice versa); the reply lists the ids each one touched.
+    /// a fall and vice versa; on very short notes the later one wins); the
+    /// reply lists the ids each one touched.
     /// E.g. `"phrase":{"gestures":[{"type":"scoop"},{"type":"fall"},{"type":"shift","ms":18}]}`.
     ///
     /// Example: `{"cmd":"set_performance","args":{"pattern":"p3f9k1","notes":[{"id":"t1-3","gestures":{"bend":[[0,-80],[90,0]]}}]}}`
