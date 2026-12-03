@@ -18,7 +18,8 @@ hear the plain notes again (the A/B switch).
   - `vibrato`: `{delay_ms, ramp_ms, rate_hz 0.5–12, depth_cents 0–200, rate_end_hz?}`.
   - `expr`: up to 32 `[ms, 0–1]` points (loudness inside the note, like CC11 / bow pressure / breath).
   - `slur`: no new attack; joined into the note before at compile time (one sounding note whose bend steps to each
-    pitch). One-note lines only, rest ≤ a 16th; kits and samplers ignore it.
+    pitch). One-note lines only, rest ≤ a 16th; kits and samplers ignore it. Playback started mid-line is silent
+    until the next attack (pattern events don't chase). `hear` skips timing when most notes have no clear onset.
 - Stored as `perf_on` + a `perf` map (note id → JSON string) inside the pattern's map: last writer wins per note.
 
 ## Commands (parity: UI, agent and MCP get the same thing)

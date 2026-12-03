@@ -462,3 +462,46 @@ fn slur_joins_two_notes_into_one_attack() {
         "deterministic"
     );
 }
+
+/// Slurs only join notes the clip plays (a split or trimmed clip keeps its
+/// notes), and a Synth plays a slurred line as one voice.
+#[test]
+fn slur_follows_the_clip_window_and_synths() {
+    let e = u64::from(PPQ) / 2;
+    let slur = NotePerformance {
+        slur: true,
+        ..Default::default()
+    };
+    let notes = [
+        (69, 0, e, None),
+        (76, e, e, Some(slur.clone())),
+        (72, 2 * e, e, Some(slur)),
+    ];
+    let synth = compile(&build("synth_basic", &[], &notes, true), SR);
+    assert_eq!(synth.synth_events.len(), 1, "one synth voice for the line");
+    let window = |offset: u64, len: u64, on: bool| {
+        let mut p = build("gm_073", &[], &notes, on);
+        for c in &mut p.tracks[0].clips {
+            if let rdaw_core::Clip::PatternClip {
+                offset: o, len: l, ..
+            } = c
+            {
+                *o = offset;
+                *l = len;
+            }
+        }
+        compile(&p, SR).events
+    };
+    assert_eq!(
+        window(e, BAR_TICKS - e, true).len(),
+        1,
+        "clip starting at the 2nd note still plays the rest of the line"
+    );
+    let head = window(0, e, true);
+    let flat = window(0, e, false);
+    assert_eq!(head.len(), 1);
+    assert_eq!(
+        head[0].end, flat[0].end,
+        "cut line: head keeps its written length"
+    );
+}

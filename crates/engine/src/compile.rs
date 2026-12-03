@@ -1807,13 +1807,18 @@ pub fn compile_with_audio(
             // Saturating arithmetic: a hand-built Project may carry values
             // materialize would never emit — skip rather than overflow.
             // Slurs join into one rendered note; kits have no pitch to bend.
-            let slurs = if matches!(sampler, SamplerVoice::Gm { .. }) {
-                rdaw_core::phrase::slurs(pattern, ms_per_tick)
-            } else {
-                Default::default()
-            };
+            let slurring = matches!(sampler, SamplerVoice::Gm { .. });
             for rep in 0..span_end.div_ceil(pattern.length_ticks) {
                 let rep_base = rep.saturating_mul(pattern.length_ticks);
+                let slurs = window_slurs(
+                    slurring,
+                    pattern,
+                    rep_base,
+                    offset,
+                    span_end,
+                    swing_d,
+                    ms_per_tick,
+                );
                 for note in &pattern.notes {
                     if note.start >= pattern.length_ticks {
                         continue;
@@ -2061,9 +2066,17 @@ pub fn compile_with_audio(
             let span_end = offset.saturating_add(*len);
             // Saturating arithmetic: a hand-built Project may carry values
             // materialize would never emit — skip rather than overflow.
-            let slurs = rdaw_core::phrase::slurs(pattern, ms_per_tick);
             for rep in 0..span_end.div_ceil(pattern.length_ticks) {
                 let rep_base = rep.saturating_mul(pattern.length_ticks);
+                let slurs = window_slurs(
+                    true,
+                    pattern,
+                    rep_base,
+                    offset,
+                    span_end,
+                    swing_d,
+                    ms_per_tick,
+                );
                 for note in &pattern.notes {
                     if note.start >= pattern.length_ticks {
                         continue;
@@ -2328,6 +2341,29 @@ pub fn compile_with_audio(
     ep.plugin_events.sort_by_key(|e| e.frame);
     ep.audio_events.sort_by_key(|e| e.frame);
     ep
+}
+
+/// Slurs among the notes one loop pass of a clip plays (`[offset,
+/// span_end)`), so a split or trimmed clip never joins notes it cuts off.
+fn window_slurs(
+    enabled: bool,
+    pattern: &rdaw_core::Pattern,
+    rep_base: u64,
+    offset: u64,
+    span_end: u64,
+    swing_d: f64,
+    ms_per_tick: f64,
+) -> std::collections::BTreeMap<String, rdaw_core::phrase::Slurred> {
+    let perf = &pattern.performance;
+    if !enabled || !perf.on || !perf.notes.values().any(|p| p.slur) {
+        return Default::default();
+    }
+    let mut shown = pattern.clone();
+    shown.notes.retain(|n| {
+        let pos = rep_base as f64 + swing_warp(n.start, swing_d);
+        pos >= offset as f64 && pos < span_end as f64
+    });
+    rdaw_core::phrase::slurs(&shown, ms_per_tick)
 }
 
 /// A note's sounding length (ticks) and gestures, slurs joined; `None`
