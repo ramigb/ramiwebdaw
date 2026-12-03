@@ -695,7 +695,8 @@ pub enum Command {
     /// `hear` reads shifts as early/late. Undoable. `phrase`: many notes at once.
     ///
     /// `phrase`: gestures for many notes at once — `scoop`, `fall`,
-    /// `shift`, `vibrato`, `gate` — on `all`, `phrase_starts` or
+    /// `shift`, `vibrato`, `gate`, `slur` (legato: one attack for a one-note
+    /// line with rests ≤ a 16th; chords and kits keep theirs) — on `all`, `phrase_starts` or
     /// `phrase_ends`. They merge into each note's gestures (a scoop keeps
     /// a fall and vice versa; on very short notes the later one wins); the
     /// reply lists the ids each one touched.
@@ -712,8 +713,9 @@ pub enum Command {
         #[serde(default)]
         on: Option<bool>,
         /// `{note_ids?,range?,gap?,gestures:[{type:scoop|fall,cents?,ms?}|{type:shift,ms}
-        /// |{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}]}`,
-        /// each with `target`?: all|phrase_starts|phrase_ends.
+        /// |{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}|{type:slur,on?}],
+        /// style?:singer|balkan_clarinet|jazz_horn|strings|guitar}`, each with
+        /// `target`?: all|phrase_starts|phrase_ends.
         #[serde(default)]
         #[schemars(with = "Option<serde_json::Value>")]
         phrase: Option<PhraseGestures>,
@@ -891,7 +893,7 @@ pub enum Command {
         len: Option<u64>,
     },
 
-    /// Move clips on their tracks' timelines.
+    /// Move clips in time or to another track.
     ///
     /// `clips`: ids of existing clips — clip ids are unique across
     /// tracks (`get_track` → `track.clips[].id`); unknown ids error
@@ -901,15 +903,20 @@ pub enum Command {
     /// by the same delta. If any clip would land before tick 0 or past
     /// the maximum tick the whole call errors and names the allowed
     /// delta bounds. `delta` 0 is a no-op: `changed:false`, no undo
-    /// step. Returns `{"moved":<count>}`. Undoable — one call is one
-    /// undo step.
+    /// step. `track`: optional destination track — every clip moves
+    /// there (pattern clips need an instrument track, audio clips an
+    /// audio track); a pattern clip keeps its slot when all clips of
+    /// that slot move along, else it gets its own copy of the patterns.
+    /// Returns `{"moved":<count>}`. Undoable — one call is one undo step.
     ///
     /// Example: `{"cmd":"move_clips","args":{"clips":["c3f9k1"],"delta":3840}}`
     MoveClips {
         /// Ids of the clips to move; at least one required.
         clips: Vec<String>,
-        /// Signed tick distance applied to every clip's start.
+        /// Ticks added to each start.
         delta: i64,
+        #[serde(default)]
+        track: Option<String>,
     },
 
     /// Trim a clip's edges (non-destructive).
@@ -968,7 +975,7 @@ pub enum Command {
         at: u64,
     },
 
-    /// Duplicate clips, linked to the same slots.
+    /// Duplicate clips, here or on another track.
     ///
     /// `clips`: ids of existing clips (clip ids are unique across
     /// tracks; unknown ids error and list the valid clip ids grouped
@@ -977,19 +984,23 @@ pub enum Command {
     /// `make_slot_unique` to fork one. `delta`: ticks added to each
     /// original's start (≥ 0); omitted, the copies land right after
     /// the selection — `max(clip end) − min(clip start)` over the
-    /// given clips. Copies keep the length, pattern offset and muted
-    /// state. Returns `{"clip_ids":[...]}` — the new ids in input
-    /// order. Undoable.
+    /// given clips; negative moves copies earlier (none before tick 0).
+    /// `track`: optional destination track (same kind rules as
+    /// `move_clips`); pattern copies on another track get their own
+    /// copy of the patterns, not linked. Copies keep the length,
+    /// pattern offset and muted state. Returns `{"clip_ids":[...]}` —
+    /// the new ids in input order. Undoable.
     ///
     /// Example: `{"cmd":"duplicate_clips","args":{"clips":["c3f9k1"],"delta":7680}}`
     DuplicateClips {
         /// Ids of the clips to copy; at least one required.
         clips: Vec<String>,
-        /// Ticks added to each copy's start (≥ 0). Default: the
-        /// selection's length `max(end) − min(start)`, placing copies
-        /// right after it.
+        /// Ticks added to each copy's start. Default: right after
+        /// the selection.
         #[serde(default)]
-        delta: Option<u64>,
+        delta: Option<i64>,
+        #[serde(default)]
+        track: Option<String>,
     },
 
     /// Copy every clip that overlaps `[start, end)` to `to` (ticks,
@@ -3916,8 +3927,29 @@ pub struct PhraseGestures {
     /// A rest of at least this many ticks starts a new phrase (default 480).
     #[serde(default)]
     pub gap: Option<u64>,
+    /// A player's habits as a preset; expands before `gestures`.
+    #[serde(default)]
+    pub style: Option<PhraseStyle>,
     /// Applied in order (`gate` first, so `fall` lands on the new end).
+    #[serde(default)]
     pub gestures: Vec<PhraseGesture>,
+}
+
+/// Named playing styles: preset phrase gestures. Tweak the result with
+/// more gestures or per-note `notes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PhraseStyle {
+    /// Scoops into phrases, warm late vibrato, soft fall at the end.
+    Singer,
+    /// Slurred lines, sharp scoops, quick narrow vibrato, short falls.
+    BalkanClarinet,
+    /// Laid back, scooped entries, long falls, late vibrato.
+    JazzHorn,
+    /// Slurred bowing with steady vibrato.
+    Strings,
+    /// Bends into phrases, slides off the ends, notes ring longer.
+    Guitar,
 }
 
 /// One phrase gesture; `target` picks which selected notes it touches.
@@ -3964,6 +3996,14 @@ pub enum PhraseGesture {
     /// Set `gate` (length × written). Default target `all`.
     Gate {
         value: f32,
+        #[serde(default)]
+        target: Option<PhraseTarget>,
+    },
+    /// Set `slur` (legato, no new attack; `on` false removes it). Default
+    /// target `all`; a phrase's first note is never slurred.
+    Slur {
+        #[serde(default)]
+        on: Option<bool>,
         #[serde(default)]
         target: Option<PhraseTarget>,
     },
@@ -5340,6 +5380,7 @@ mod tests {
                 Command::MoveClips {
                     clips: vec![],
                     delta: 0,
+                    track: None,
                 },
                 "move_clips",
             ),
@@ -5362,6 +5403,7 @@ mod tests {
                 Command::DuplicateClips {
                     clips: vec![],
                     delta: None,
+                    track: None,
                 },
                 "duplicate_clips",
             ),
@@ -5898,6 +5940,7 @@ mod tests {
             Command::MoveClips {
                 clips: vec![],
                 delta: 0,
+                track: None,
             },
             Command::TrimClip {
                 clip: String::new(),
@@ -5911,6 +5954,7 @@ mod tests {
             Command::DuplicateClips {
                 clips: vec![],
                 delta: None,
+                track: None,
             },
             Command::DuplicateRange {
                 start: 0,

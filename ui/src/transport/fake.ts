@@ -4084,6 +4084,86 @@ export class FakeTransport implements Transport {
 
   /** `resolve_clips`: every id to `(track, clip)` in input order — an
    * unknown id rejects the whole call; a repeated id resolves twice. */
+  /** `move_clips` / `duplicate_clips` `track` (core `plan_dest`): kind
+   * check, then the slot each incoming pattern clip plays there — its own
+   * slot re-pointed when `moving` takes every clip of it along, else a
+   * fork. `apply` writes the slots after `commit()`. */
+  private planDest(
+    targets: { track: FakeTrack; clip: FakeClip }[],
+    id: unknown,
+    moving: boolean,
+  ):
+    | { dest: FakeTrack; slotFor: Map<string, string>; apply: () => void }
+    | { error: DispatchResult } {
+    const dest = this.project.tracks.find((t) => t.id === id);
+    if (dest === undefined) {
+      return { error: err("invalid_args", this.unknownTrackMessage(id)) };
+    }
+    const destAudio = dest.kind.type === "audio";
+    const moved = new Set(targets.map((t) => t.clip.id));
+    const slotFor = new Map<string, string>();
+    const writes: (() => void)[] = [];
+    for (const { track, clip } of targets) {
+      const isAudio = clip.type === "audio_clip";
+      if (isAudio !== destAudio) {
+        const [kind, want] = isAudio
+          ? ["an audio", "audio"]
+          : ["a pattern", "instrument"];
+        const ok = this.project.tracks
+          .filter((t) => (t.kind.type === "audio") === isAudio)
+          .map((t) => `${t.id} ("${t.name}")`);
+        return {
+          error: err(
+            "invalid_args",
+            `clip "${clip.id}" is ${kind} clip and track "${dest.id}" ("${dest.name}") is not an ${want} track. ${want} tracks: ${ok.length ? ok.join(", ") : "none"}`,
+          ),
+        };
+      }
+      if (clip.type !== "pattern_clip" || track.id === dest.id) continue;
+      if (slotFor.has(clip.slot)) continue;
+      const slot = this.project.slots[clip.slot];
+      if (slot === undefined) continue;
+      const whole = this.project.tracks
+        .flatMap((t) => t.clips)
+        .every(
+          (o) =>
+            o.type !== "pattern_clip" || o.slot !== clip.slot || moved.has(o.id),
+        );
+      if (moving && whole) {
+        slotFor.set(clip.slot, clip.slot);
+        writes.push(() => (slot.track = dest.id));
+        continue;
+      }
+      const copies = slot.variants.map((v) => {
+        const copy = clone(this.project.patterns[v]);
+        copy.id = this.nextId();
+        const perf: Record<string, unknown> = {};
+        copy.notes = copy.notes.map((n) => {
+          const nid = this.nextId();
+          if (copy.performance?.notes[n.id] !== undefined) {
+            perf[nid] = copy.performance.notes[n.id];
+          }
+          return { ...n, id: nid };
+        });
+        if (copy.performance) copy.performance.notes = perf;
+        return copy;
+      });
+      const slotId = this.nextId();
+      slotFor.set(clip.slot, slotId);
+      writes.push(() => {
+        for (const p of copies) this.project.patterns[p.id] = p;
+        this.project.slots[slotId] = {
+          id: slotId,
+          track: dest.id,
+          variants: copies.map((p) => p.id),
+          active: slot.active,
+          keeper: slot.keeper,
+        };
+      });
+    }
+    return { dest, slotFor, apply: () => writes.forEach((w) => w()) };
+  }
+
   private resolveClips(
     ids: unknown,
     field: string,
@@ -5761,7 +5841,13 @@ export class FakeTransport implements Transport {
             `delta must be an integer number of ticks (got ${JSON.stringify(args.delta)}). Example: {"clips":["<clip_id>"],"delta":3840}`,
           );
         }
-        if (delta === 0) {
+        const plan =
+          args.track === undefined || args.track === null
+            ? null
+            : this.planDest(targets, args.track, true);
+        if (plan !== null && "error" in plan) return plan.error;
+        const crossing = (t: FakeTrack) => plan !== null && t.id !== plan.dest.id;
+        if (delta === 0 && !targets.some(({ track }) => crossing(track))) {
           return ok({ moved: targets.length }, false);
         }
         const minStart = Math.min(...targets.map(({ clip }) => clip.start));
@@ -5780,12 +5866,20 @@ export class FakeTransport implements Transport {
         }
         // New starts computed before the commit — a repeated id writes
         // the same value twice, it never accumulates the delta.
-        const writes = targets.map(({ clip }) => ({
-          clip,
-          start: clip.start + delta,
-        }));
+        const writes = [...new Map(targets.map((t) => [t.clip.id, t])).values()].map(
+          ({ track, clip }) => ({ track, clip, start: clip.start + delta }),
+        );
         this.commit();
-        for (const w of writes) w.clip.start = w.start;
+        plan?.apply();
+        for (const w of writes) {
+          w.clip.start = w.start;
+          if (plan === null || !crossing(w.track)) continue;
+          w.track.clips = w.track.clips.filter((c) => c !== w.clip);
+          if (w.clip.type === "pattern_clip") {
+            w.clip.slot = plan.slotFor.get(w.clip.slot) ?? w.clip.slot;
+          }
+          plan.dest.clips.push(w.clip);
+        }
         return ok({ moved: writes.length }, true);
       }
       case "trim_clip": {
@@ -5926,17 +6020,27 @@ export class FakeTransport implements Transport {
         } else if (
           typeof args.delta !== "number" ||
           !Number.isInteger(args.delta) ||
-          args.delta < 0 ||
-          args.delta > MAX_TICK
+          Math.abs(args.delta) > MAX_TICK
         ) {
           return err(
             "invalid_args",
-            `delta must be an integer ≥ 0 ticks (got ${JSON.stringify(args.delta)}). Omit it to place the copies right after the selection`,
+            `delta must be an integer number of ticks (got ${JSON.stringify(args.delta)}). Omit it to place the copies right after the selection`,
           );
         } else {
           delta = args.delta;
         }
+        const plan =
+          args.track === undefined || args.track === null
+            ? null
+            : this.planDest(targets, args.track, false);
+        if (plan !== null && "error" in plan) return plan.error;
         for (const { clip } of targets) {
+          if (clip.start + delta < 0) {
+            return err(
+              "invalid_args",
+              `delta ${delta} would place clip "${clip.id}" before tick 0 (its start is ${clip.start}); the minimum allowed delta for it is ${-clip.start}`,
+            );
+          }
           if (clip.start + delta > MAX_TICK) {
             return err(
               "invalid_args",
@@ -5948,13 +6052,13 @@ export class FakeTransport implements Transport {
         // clips, takes/gain/fades on audio clips — copies of the
         // originals, never of other copies.
         const copies = targets.map(({ track, clip }) => ({
-          track,
+          track: plan?.dest ?? track,
           copy:
             clip.type === "pattern_clip"
               ? ({
                   type: "pattern_clip",
                   id: this.nextId(),
-                  slot: clip.slot,
+                  slot: plan?.slotFor.get(clip.slot) ?? clip.slot,
                   start: clip.start + delta,
                   len: clip.len,
                   offset: clip.offset,
@@ -5975,6 +6079,7 @@ export class FakeTransport implements Transport {
                 } satisfies FakeClip),
         }));
         this.commit();
+        plan?.apply();
         for (const { track, copy } of copies) track.clips.push(copy);
         return ok({ clip_ids: copies.map((c) => c.copy.id) }, true);
       }

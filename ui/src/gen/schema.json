@@ -262,6 +262,10 @@
             "format": "float",
             "type": "number"
           },
+          "slur": {
+            "description": "Legato from the note before (one-note lines).",
+            "type": "boolean"
+          },
           "vibrato": {
             "anyOf": [
               {
@@ -1507,7 +1511,7 @@
         "type": "object"
       },
       {
-        "description": "Play notes like a musician: per-note gestures over the unchanged\nwritten notes. `notes`: `[{id, gestures|null}]` (null clears).\n`on`: false = flat (A/B). GM/SoundFont, Synth/Osmium and Resynth\nfollow all gestures. Samplers follow timing only. VST3 uses note\nexpression or single-note MIDI controls if supported.\n`hear` reads shifts as early/late. Undoable. `phrase`: many notes at once.\n\n`phrase`: gestures for many notes at once — `scoop`, `fall`,\n`shift`, `vibrato`, `gate` — on `all`, `phrase_starts` or\n`phrase_ends`. They merge into each note's gestures (a scoop keeps\na fall and vice versa; on very short notes the later one wins); the\nreply lists the ids each one touched.\nE.g. `\"phrase\":{\"gestures\":[{\"type\":\"scoop\"},{\"type\":\"fall\"},{\"type\":\"shift\",\"ms\":18}]}`.\n\nExample: `{\"cmd\":\"set_performance\",\"args\":{\"pattern\":\"p3f9k1\",\"notes\":[{\"id\":\"t1-3\",\"gestures\":{\"bend\":[[0,-80],[90,0]]}}]}}`",
+        "description": "Play notes like a musician: per-note gestures over the unchanged\nwritten notes. `notes`: `[{id, gestures|null}]` (null clears).\n`on`: false = flat (A/B). GM/SoundFont, Synth/Osmium and Resynth\nfollow all gestures. Samplers follow timing only. VST3 uses note\nexpression or single-note MIDI controls if supported.\n`hear` reads shifts as early/late. Undoable. `phrase`: many notes at once.\n\n`phrase`: gestures for many notes at once — `scoop`, `fall`,\n`shift`, `vibrato`, `gate`, `slur` (legato: one attack for a one-note\nline with rests ≤ a 16th; chords and kits keep theirs) — on `all`, `phrase_starts` or\n`phrase_ends`. They merge into each note's gestures (a scoop keeps\na fall and vice versa; on very short notes the later one wins); the\nreply lists the ids each one touched.\nE.g. `\"phrase\":{\"gestures\":[{\"type\":\"scoop\"},{\"type\":\"fall\"},{\"type\":\"shift\",\"ms\":18}]}`.\n\nExample: `{\"cmd\":\"set_performance\",\"args\":{\"pattern\":\"p3f9k1\",\"notes\":[{\"id\":\"t1-3\",\"gestures\":{\"bend\":[[0,-80],[90,0]]}}]}}`",
         "properties": {
           "args": {
             "properties": {
@@ -1533,7 +1537,7 @@
               },
               "phrase": {
                 "default": null,
-                "description": "`{note_ids?,range?,gap?,gestures:[{type:scoop|fall,cents?,ms?}|{type:shift,ms}\n|{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}]}`,\neach with `target`?: all|phrase_starts|phrase_ends."
+                "description": "`{note_ids?,range?,gap?,gestures:[{type:scoop|fall,cents?,ms?}|{type:shift,ms}\n|{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}|{type:slur,on?}],\nstyle?:singer|balkan_clarinet|jazz_horn|strings|guitar}`, each with\n`target`?: all|phrase_starts|phrase_ends."
               }
             },
             "required": [
@@ -1834,7 +1838,7 @@
         "type": "object"
       },
       {
-        "description": "Move clips on their tracks' timelines.\n\n`clips`: ids of existing clips — clip ids are unique across\ntracks (`get_track` → `track.clips[].id`); unknown ids error\nand list the valid clip ids grouped by track. `delta`: signed\ndistance in ticks — positive moves later, negative earlier\n(PPQ 960, 4/4: 1 bar = 3840, one step = 240). Every clip shifts\nby the same delta. If any clip would land before tick 0 or past\nthe maximum tick the whole call errors and names the allowed\ndelta bounds. `delta` 0 is a no-op: `changed:false`, no undo\nstep. Returns `{\"moved\":<count>}`. Undoable — one call is one\nundo step.\n\nExample: `{\"cmd\":\"move_clips\",\"args\":{\"clips\":[\"c3f9k1\"],\"delta\":3840}}`",
+        "description": "Move clips in time or to another track.\n\n`clips`: ids of existing clips — clip ids are unique across\ntracks (`get_track` → `track.clips[].id`); unknown ids error\nand list the valid clip ids grouped by track. `delta`: signed\ndistance in ticks — positive moves later, negative earlier\n(PPQ 960, 4/4: 1 bar = 3840, one step = 240). Every clip shifts\nby the same delta. If any clip would land before tick 0 or past\nthe maximum tick the whole call errors and names the allowed\ndelta bounds. `delta` 0 is a no-op: `changed:false`, no undo\nstep. `track`: optional destination track — every clip moves\nthere (pattern clips need an instrument track, audio clips an\naudio track); a pattern clip keeps its slot when all clips of\nthat slot move along, else it gets its own copy of the patterns.\nReturns `{\"moved\":<count>}`. Undoable — one call is one undo step.\n\nExample: `{\"cmd\":\"move_clips\",\"args\":{\"clips\":[\"c3f9k1\"],\"delta\":3840}}`",
         "properties": {
           "args": {
             "properties": {
@@ -1846,9 +1850,16 @@
                 "type": "array"
               },
               "delta": {
-                "description": "Signed tick distance applied to every clip's start.",
+                "description": "Ticks added to each start.",
                 "format": "int64",
                 "type": "integer"
+              },
+              "track": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -1948,7 +1959,7 @@
         "type": "object"
       },
       {
-        "description": "Duplicate clips, linked to the same slots.\n\n`clips`: ids of existing clips (clip ids are unique across\ntracks; unknown ids error and list the valid clip ids grouped\nby track). Copies stay LINKED: they share the original's slot,\nso editing its pattern changes every linked clip — use\n`make_slot_unique` to fork one. `delta`: ticks added to each\noriginal's start (≥ 0); omitted, the copies land right after\nthe selection — `max(clip end) − min(clip start)` over the\ngiven clips. Copies keep the length, pattern offset and muted\nstate. Returns `{\"clip_ids\":[...]}` — the new ids in input\norder. Undoable.\n\nExample: `{\"cmd\":\"duplicate_clips\",\"args\":{\"clips\":[\"c3f9k1\"],\"delta\":7680}}`",
+        "description": "Duplicate clips, here or on another track.\n\n`clips`: ids of existing clips (clip ids are unique across\ntracks; unknown ids error and list the valid clip ids grouped\nby track). Copies stay LINKED: they share the original's slot,\nso editing its pattern changes every linked clip — use\n`make_slot_unique` to fork one. `delta`: ticks added to each\noriginal's start (≥ 0); omitted, the copies land right after\nthe selection — `max(clip end) − min(clip start)` over the\ngiven clips; negative moves copies earlier (none before tick 0).\n`track`: optional destination track (same kind rules as\n`move_clips`); pattern copies on another track get their own\ncopy of the patterns, not linked. Copies keep the length,\npattern offset and muted state. Returns `{\"clip_ids\":[...]}` —\nthe new ids in input order. Undoable.\n\nExample: `{\"cmd\":\"duplicate_clips\",\"args\":{\"clips\":[\"c3f9k1\"],\"delta\":7680}}`",
         "properties": {
           "args": {
             "properties": {
@@ -1961,11 +1972,17 @@
               },
               "delta": {
                 "default": null,
-                "description": "Ticks added to each copy's start (≥ 0). Default: the\nselection's length `max(end) − min(start)`, placing copies\nright after it.",
-                "format": "uint64",
-                "minimum": 0,
+                "description": "Ticks added to each copy's start. Default: right after\nthe selection.",
+                "format": "int64",
                 "type": [
                   "integer",
+                  "null"
+                ]
+              },
+              "track": {
+                "default": null,
+                "type": [
+                  "string",
                   "null"
                 ]
               }

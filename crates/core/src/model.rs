@@ -1111,10 +1111,17 @@ pub struct NotePerformance {
     /// Loudness: ≤32 `[ms, 0–1]` points, linear.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub expr: Vec<[f32; 2]>,
+    /// Legato from the note before (one-note lines).
+    #[serde(skip_serializing_if = "is_false")]
+    pub slur: bool,
 }
 
 fn is_zero_f32(v: &f32) -> bool {
     *v == 0.0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.

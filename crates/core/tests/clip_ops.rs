@@ -137,6 +137,7 @@ fn move_clips_shifts_starts_and_bounds_delta() {
         Command::MoveClips {
             clips: vec![a.clone(), b.clone(), c.clone()],
             delta: BAR_TICKS as i64,
+            track: None,
         },
     );
     assert_eq!(v["moved"], 3);
@@ -151,6 +152,7 @@ fn move_clips_shifts_starts_and_bounds_delta() {
         Command::MoveClips {
             clips: vec![a.clone()],
             delta: -(BAR_TICKS as i64) - 240,
+            track: None,
         },
     );
     assert!(
@@ -165,6 +167,7 @@ fn move_clips_shifts_starts_and_bounds_delta() {
             Command::MoveClips {
                 clips: vec![a.clone()],
                 delta: 0,
+                track: None,
             },
             user(),
         )
@@ -178,6 +181,7 @@ fn move_clips_shifts_starts_and_bounds_delta() {
         Command::MoveClips {
             clips: vec!["ghost".to_string()],
             delta: 240,
+            track: None,
         },
     );
     for want in [&a, &b, &c] {
@@ -189,6 +193,7 @@ fn move_clips_shifts_starts_and_bounds_delta() {
         Command::MoveClips {
             clips: vec![],
             delta: 240,
+            track: None,
         },
     );
     assert!(e.contains("at least one"), "empty list: {e}");
@@ -368,6 +373,7 @@ fn duplicate_clips_stays_linked_and_lands_after_selection() {
         Command::DuplicateClips {
             clips: vec![a.clone(), b.clone()],
             delta: None,
+            track: None,
         },
     );
     let ids: Vec<String> = v["clip_ids"]
@@ -391,7 +397,8 @@ fn duplicate_clips_stays_linked_and_lands_after_selection() {
         &mut core,
         Command::DuplicateClips {
             clips: vec![a.clone()],
-            delta: Some(BAR_TICKS),
+            delta: Some(BAR_TICKS as i64),
+            track: None,
         },
     );
     let copy = v["clip_ids"][0].as_str().expect("id").to_string();
@@ -403,6 +410,7 @@ fn duplicate_clips_stays_linked_and_lands_after_selection() {
         Command::DuplicateClips {
             clips: vec!["ghost".to_string()],
             delta: None,
+            track: None,
         },
     );
     for want in [&a, &b] {
@@ -583,6 +591,110 @@ fn make_slot_unique_forks_only_that_clip() {
     assert_eq!(clip(&core, &track, &b).4, slot);
     assert!(!project.slots.contains_key(&new_slot));
     assert!(!project.patterns.contains_key(new_pat));
+}
+
+#[test]
+fn move_clips_to_another_track_repoints_or_forks_the_slot() {
+    let mut core = Core::new_empty();
+    let piano = add_track(&mut core);
+    let guitar = add_track(&mut core);
+    let (pattern, slot) = create_pattern(&mut core, &piano);
+    dispatch(
+        &mut core,
+        Command::AddNotes {
+            pattern: pattern.clone(),
+            notes: vec![note(60, 0), note(64, 960)],
+        },
+    );
+    let gesture: Command = serde_json::from_value(serde_json::json!({
+        "cmd": "set_performance",
+        "args": {"pattern": pattern, "phrase": {"gestures": [{"type": "shift", "ms": 20}]}}
+    }))
+    .expect("set_performance");
+    dispatch(&mut core, gesture);
+    let a = add_clip(&mut core, &piano, &slot, 0, None);
+    let b = add_clip(&mut core, &piano, &slot, BAR_TICKS, None);
+
+    // Only B moves: A still plays the slot, so B gets its own copy,
+    // gestures re-keyed to the copied notes.
+    dispatch(
+        &mut core,
+        Command::MoveClips {
+            clips: vec![b.clone()],
+            delta: 0,
+            track: Some(guitar.clone()),
+        },
+    );
+    assert_eq!(clip_count(&core, &piano), 1);
+    let (start, _, _, _, b_slot) = clip(&core, &guitar, &b);
+    assert_eq!(start, BAR_TICKS);
+    assert_ne!(b_slot, slot);
+    let p = core.project();
+    let fork = p.slots.get(&b_slot).expect("fork slot");
+    assert_eq!(fork.track, guitar);
+    let copy = p.patterns.get(&fork.variants[0]).expect("copy");
+    assert_eq!(copy.notes.len(), 2);
+    assert_eq!(copy.performance.notes.len(), 2);
+    assert!(copy
+        .notes
+        .iter()
+        .all(|n| copy.performance.notes.contains_key(&n.id)));
+    // One undo step puts B back on the piano.
+    dispatch(&mut core, Command::Undo {});
+    assert_eq!(clip(&core, &piano, &b).4, slot);
+    assert_eq!(clip_count(&core, &guitar), 0);
+
+    // Both clips move: the slot itself moves along (same patterns).
+    dispatch(
+        &mut core,
+        Command::MoveClips {
+            clips: vec![a.clone(), b.clone()],
+            delta: 240,
+            track: Some(guitar.clone()),
+        },
+    );
+    assert_eq!(
+        clip(&core, &guitar, &a),
+        (240, BAR_TICKS, 0, false, slot.clone())
+    );
+    assert_eq!(core.project().slots.get(&slot).expect("slot").track, guitar);
+
+    // Copy back to the piano: a fork, the originals stay linked.
+    let v = dispatch(
+        &mut core,
+        Command::DuplicateClips {
+            clips: vec![a.clone()],
+            delta: Some(-240),
+            track: Some(piano.clone()),
+        },
+    );
+    let c = v["clip_ids"][0].as_str().expect("id").to_string();
+    let (start, _, _, _, c_slot) = clip(&core, &piano, &c);
+    assert_eq!(start, 0);
+    assert_ne!(c_slot, slot);
+    assert_eq!(clip(&core, &guitar, &a).4, slot);
+
+    let e = err(
+        &mut core,
+        Command::MoveClips {
+            clips: vec![a.clone()],
+            delta: 0,
+            track: Some("ghost".to_string()),
+        },
+    );
+    assert!(
+        e.contains(&piano) && e.contains(&guitar),
+        "lists tracks: {e}"
+    );
+    let e = err(
+        &mut core,
+        Command::DuplicateClips {
+            clips: vec![a],
+            delta: Some(-(BAR_TICKS as i64)),
+            track: None,
+        },
+    );
+    assert!(e.contains("minimum allowed delta"), "bound: {e}");
 }
 
 // ─── C-142 M7-1: set_clip_gain + set_clip_fades (audio clips) ────────

@@ -455,8 +455,9 @@ export type Command =
         pattern: string;
         /**
          * `{note_ids?,range?,gap?,gestures:[{type:scoop|fall,cents?,ms?}|{type:shift,ms}
-         * |{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}]}`,
-         * each with `target`?: all|phrase_starts|phrase_ends.
+         * |{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}|{type:slur,on?}],
+         * style?:singer|balkan_clarinet|jazz_horn|strings|guitar}`, each with
+         * `target`?: all|phrase_starts|phrase_ends.
          */
         phrase?: {
           [k: string]: unknown;
@@ -610,9 +611,10 @@ export type Command =
          */
         clips: string[];
         /**
-         * Signed tick distance applied to every clip's start.
+         * Ticks added to each start.
          */
         delta: number;
+        track?: string | null;
         [k: string]: unknown;
       };
       cmd: "move_clips";
@@ -662,11 +664,11 @@ export type Command =
          */
         clips: string[];
         /**
-         * Ticks added to each copy's start (≥ 0). Default: the
-         * selection's length `max(end) − min(start)`, placing copies
-         * right after it.
+         * Ticks added to each copy's start. Default: right after
+         * the selection.
          */
         delta?: number | null;
+        track?: string | null;
         [k: string]: unknown;
       };
       cmd: "duplicate_clips";
@@ -2654,6 +2656,10 @@ export interface NotePerformance {
    * Ms late (+) or early (−), ±2000.
    */
   shift_ms?: number;
+  /**
+   * Legato from the note before (one-note lines).
+   */
+  slur?: boolean;
   /**
    * Added to `bend`.
    */

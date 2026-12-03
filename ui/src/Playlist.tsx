@@ -71,6 +71,8 @@ import {
   ChevronDown,
   ChevronUp,
   Activity,
+  ClipboardCopy,
+  ClipboardPaste,
   Copy,
   Dices,
   FoldVertical,
@@ -311,6 +313,21 @@ type AddLaneTarget = Extract<
   Command,
   { cmd: "add_automation_lane" }
 >["args"]["target"];
+
+/** A clip gesture preview: overrides on the mirror clip; `track` + `dy`
+ * (px) while it is dragged onto another lane. */
+interface ClipPreview {
+  start?: number;
+  len?: number;
+  track?: string;
+  dy?: number;
+}
+
+/** True once the mirror already shows what the preview promised. */
+const landed = (c: { start: number; len: number }, trackId: string, p: ClipPreview) =>
+  (p.start === undefined || p.start === c.start) &&
+  (p.len === undefined || p.len === c.len) &&
+  (p.track === undefined || p.track === trackId);
 
 interface TrackView {
   id: string;
@@ -718,8 +735,30 @@ export default function Playlist(props: {
   // mirror while a move or trim drag is in flight; committed once, on
   // release. Never written into the mirror.
   const [clipPreview, setClipPreview] = createSignal<
-    Record<string, { start?: number; len?: number }>
+    Record<string, ClipPreview>
   >({});
+  // A released gesture keeps its preview until the mirror shows the
+  // commit: clearing it on release re-rendered the stale mirror for one
+  // round-trip, so the clip bounced back. Timeout = failure fallback.
+  let holding = false;
+  let holdGen = 0;
+  const dropClipPreview = () => {
+    holding = false;
+    holdGen++;
+    setClipPreview({});
+  };
+  const holdClipPreview = () => {
+    holding = true;
+    const gen = ++holdGen;
+    setTimeout(() => gen === holdGen && dropClipPreview(), 1500);
+  };
+  // Copy / Cut keep clip ids (a cut moves on paste, so nothing is lost
+  // if you never paste); paste lands on the last clicked track.
+  const [clipboard, setClipboard] = createSignal<{
+    ids: string[];
+    cut: boolean;
+  } | null>(null);
+  const [pasteTrack, setPasteTrack] = createSignal<string | null>(null);
   let rootEl: HTMLDivElement | undefined;
   // Track-id of the header being renamed inline (from the header
   // context menu), the header whose color palette row is open, and the
@@ -2017,10 +2056,12 @@ export default function Playlist(props: {
       input: HTMLInputElement | HTMLSelectElement;
       mirror: () => string;
     },
+    failed?: () => void,
   ) => {
     // A field edit while read-only snaps back to the mirror value.
     if (readOnly() && !READONLY_OK.has(cmd.cmd)) {
       if (revert) revert.input.value = revert.mirror();
+      failed?.();
       return;
     }
     props.transport.dispatch(cmd).then(
@@ -2031,14 +2072,32 @@ export default function Playlist(props: {
         } else {
           setError(uiError(actionForCmd(cmd.cmd), r.error));
           if (revert) revert.input.value = revert.mirror();
+          failed?.();
         }
       },
       (e) => {
         setError(uiError(actionForCmd(cmd.cmd), e));
         if (revert) revert.input.value = revert.mirror();
+        failed?.();
       },
     );
   };
+
+  // Held previews drop entry by entry as their commit shows up.
+  createEffect(() => {
+    const prev = clipPreview();
+    const ts = tracks();
+    if (!holding) return;
+    const left = Object.entries(prev).filter(([id, p]) => {
+      const t = ts.find((t) => t.clips.some((c) => c.id === id));
+      const c = t?.clips.find((c) => c.id === id);
+      return c !== undefined && !landed(c, t!.id, p);
+    });
+    if (left.length === 0) dropClipPreview();
+    else if (left.length < Object.keys(prev).length) {
+      setClipPreview(Object.fromEntries(left));
+    }
+  });
 
   /** Why Fill from curve cannot run right now — null when it can;
    * the string doubles as the disabled button's tooltip. */
@@ -2436,24 +2495,60 @@ export default function Playlist(props: {
       .filter((c) => ids.has(c.id))
       .map((c) => ({ ...c }));
     const startX = e.clientX;
+    const startY = e.clientY;
     const minStart = orig.reduce((m, o) => Math.min(m, o.start), Infinity);
+    // Dragging onto another lane moves the clips to that track — only
+    // when they all sit on one track, onto a track of the same kind.
+    const trackOf = (id: string) =>
+      tracks().find((t) => t.clips.some((c) => c.id === id));
+    const src = trackOf(clip.id);
+    if (src !== undefined) setPasteTrack(src.id);
+    const oneTrack = src !== undefined && orig.every((o) => trackOf(o.id) === src);
+    const lanes = [
+      ...(rootEl?.querySelectorAll<HTMLElement>(".pl-lane-clips[data-track-id]") ?? []),
+    ];
+    const srcTop =
+      lanes.find((l) => l.dataset.trackId === src?.id)?.getBoundingClientRect().top ?? 0;
     let moved = false;
     let delta = 0;
+    let dest: string | null = null;
     const move = (ev: MouseEvent) => {
       const dx = ev.clientX - startX;
-      if (!moved && Math.abs(dx) < DRAG_PX) return;
+      const dy = ev.clientY - startY;
+      if (!moved && Math.max(Math.abs(dx), Math.abs(dy)) < DRAG_PX) return;
       moved = true;
+      holdGen++;
+      holding = false;
       pendingDeselect = null;
       // Group clamp: no clip may start before tick 0.
       delta = Math.max(-minStart, snapDelta(dx * ticksPerPx()));
+      dest = null;
+      let lift = 0;
+      const lane = oneTrack
+        ? lanes.find((l) => {
+            const r = l.getBoundingClientRect();
+            return ev.clientY >= r.top && ev.clientY < r.bottom;
+          })
+        : undefined;
+      const to = tracks().find((t) => t.id === lane?.dataset.trackId);
+      if (lane && to && to.id !== src!.id && to.audio === src!.audio) {
+        dest = to.id;
+        lift = lane.getBoundingClientRect().top - srcTop;
+      }
       setClipPreview(
-        Object.fromEntries(orig.map((o) => [o.id, { start: o.start + delta }])),
+        Object.fromEntries(
+          orig.map((o) => [
+            o.id,
+            dest === null
+              ? { start: o.start + delta }
+              : { start: o.start + delta, track: dest, dy: lift },
+          ]),
+        ),
       );
     };
     const up = () => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
-      setClipPreview({});
       if (!moved) {
         if (pendingDeselect !== null) {
           const s = new Set(selected());
@@ -2462,12 +2557,21 @@ export default function Playlist(props: {
         }
         return;
       }
-      if (delta !== 0) {
-        run({
+      if (delta === 0 && dest === null) return dropClipPreview();
+      holdClipPreview();
+      run(
+        {
           cmd: "move_clips",
-          args: { clips: orig.map((o) => o.id), delta },
-        });
-      }
+          args: {
+            clips: orig.map((o) => o.id),
+            delta,
+            ...(dest === null ? {} : { track: dest }),
+          },
+        },
+        undefined,
+        undefined,
+        dropClipPreview,
+      );
     };
     // Selection above still applies while previewing; the move drag is
     // an edit gesture and stays off.
@@ -2508,26 +2612,21 @@ export default function Playlist(props: {
         );
         next = { start, len: origEnd - start };
       }
+      holdGen++;
+      holding = false;
       setClipPreview({ [orig.id]: next });
     };
     const up = () => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
-      setClipPreview({});
       if (!moved) return;
-      if (side === "r") {
-        if (next.len !== orig.len) {
-          run({
-            cmd: "trim_clip",
-            args: { clip: orig.id, len: next.len },
-          });
-        }
-      } else if (next.start !== orig.start) {
-        run({
-          cmd: "trim_clip",
-          args: { clip: orig.id, start: next.start },
-        });
-      }
+      const args =
+        side === "r"
+          ? next.len !== orig.len && { clip: orig.id, len: next.len }
+          : next.start !== orig.start && { clip: orig.id, start: next.start };
+      if (!args) return dropClipPreview();
+      holdClipPreview();
+      run({ cmd: "trim_clip", args }, undefined, undefined, dropClipPreview);
     };
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
@@ -2599,6 +2698,70 @@ export default function Playlist(props: {
         setSelected(
           new Set(newIds.filter((i): i is string => typeof i === "string")),
         );
+      }
+    });
+  };
+
+  const copySelection = (cut: boolean) => {
+    const ids = selClips().map((c) => c.id);
+    if (ids.length > 0) setClipboard({ ids, cut });
+  };
+
+  // Paste: the copied (or cut) clips land at the snapped playhead on the
+  // last clicked track — a copy is a duplicate_clips, a cut a move_clips.
+  const pasteClips = async () => {
+    const cb = clipboard();
+    if (cb === null) return;
+    const clips = allClips().filter((c) => cb.ids.includes(c.id));
+    if (clips.length === 0) {
+      setClipboard(null);
+      setError({
+        text: "The copied clips are gone — select clips and copy them again.",
+        detail: "none of the clipboard's clip ids exist any more",
+      });
+      return;
+    }
+    // A selection spread over tracks pastes onto those same tracks.
+    const srcIds = new Set(
+      clips.map((c) => tracks().find((t) => t.clips.some((x) => x.id === c.id))?.id),
+    );
+    const to =
+      srcIds.size === 1 ? tracks().find((t) => t.id === pasteTrack()) : undefined;
+    if (to !== undefined && clips.some((c) => (c.kind === "audio") !== to.audio)) {
+      setError({
+        text: to.audio
+          ? "Only audio clips go on an audio track — click an instrument track's lane first."
+          : "Audio clips only go on audio tracks — click an audio track's lane first.",
+        detail: `paste target "${to.name}" does not take these clips`,
+      });
+      return;
+    }
+    let ph = 0;
+    try {
+      const v = await props.transport.query({ query: "get_transport", args: {} });
+      const p = (v as { playhead_ticks?: unknown }).playhead_ticks;
+      if (typeof p === "number") ph = p;
+    } catch (e) {
+      setError(uiError("paste the clips", e));
+      return;
+    }
+    const delta = snapTick(ph) - Math.min(...clips.map((c) => c.start));
+    const onSelf = to === undefined || srcIds.has(to.id);
+    const args = {
+      clips: clips.map((c) => c.id),
+      // A copy right on top of its original would hide (and double the
+      // notes): it lands right after the selection instead, like Duplicate.
+      ...(delta === 0 && onSelf && !cb.cut ? {} : { delta }),
+      ...(to === undefined ? {} : { track: to.id }),
+    };
+    if (cb.cut) {
+      run({ cmd: "move_clips", args: { ...args, delta } }, () => setClipboard(null));
+      return;
+    }
+    run({ cmd: "duplicate_clips", args }, (r) => {
+      const newIds = (r.value as { clip_ids?: unknown }).clip_ids;
+      if (Array.isArray(newIds)) {
+        setSelected(new Set(newIds.filter((i): i is string => typeof i === "string")));
       }
     });
   };
@@ -2688,6 +2851,7 @@ export default function Playlist(props: {
   const onLaneMouseDown = (e: MouseEvent) => {
     if (e.button !== 0) return;
     rootEl?.focus();
+    setPasteTrack((e.currentTarget as HTMLElement).dataset.trackId ?? null);
     const base = e.shiftKey ? new Set(selected()) : new Set<string>();
     if (!e.shiftKey && selected().size > 0) setSelected(new Set<string>());
     const x0 = e.clientX;
@@ -2764,6 +2928,21 @@ export default function Playlist(props: {
       e.stopPropagation();
       deleteSelection();
       return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if ((k === "c" || k === "x") && selected().size > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        copySelection(k === "x");
+        return;
+      }
+      if (k === "v" && clipboard() !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        void pasteClips();
+        return;
+      }
     }
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "d") {
       if (selectedStackSlot() === undefined) return;
@@ -2972,6 +3151,29 @@ export default function Playlist(props: {
           >
             <Copy />
             Duplicate
+          </button>
+          <button
+            type="button"
+            data-testid="clip-copy"
+            aria-label="Copy"
+            disabled={selClips().length === 0}
+            title="Copy the selected clips (Ctrl+C; Ctrl+X cuts them so Paste moves them), then click a track's lane and Paste. To move clips to another track, you can also drag them onto its lane."
+            onClick={() => copySelection(false)}
+          >
+            <ClipboardCopy />
+          </button>
+          <button
+            type="button"
+            data-testid="clip-paste"
+            aria-label="Paste"
+            disabled={clipboard() === null}
+            title={`Paste at the playhead on ${
+              tracks().find((t) => t.id === pasteTrack())?.name ??
+              "the clips' own track"
+            } (Ctrl+V). Click a track's lane first to choose where.`}
+            onClick={() => void pasteClips()}
+          >
+            <ClipboardPaste />
           </button>
           <button
             type="button"
@@ -3585,9 +3787,10 @@ export default function Playlist(props: {
                   </div>
                   <div
                     class="pl-lane-clips"
+                    data-track-id={track.id}
                     title={
                       track.instrument
-                        ? "Double-click to place the track's latest pattern as a clip; click a clip to select it, drag it to move, drag an edge to trim. Drag on empty space to select several clips; Ctrl+A selects all."
+                        ? "Double-click to place the track's latest pattern as a clip; click a clip to select it, drag it to move (onto another track's lane to move it there), drag an edge to trim. Drag on empty space to select several clips; Ctrl+A selects all."
                         : undefined
                     }
                     onMouseDown={onLaneMouseDown}
@@ -3598,15 +3801,19 @@ export default function Playlist(props: {
                         // The mirror clip with any in-flight gesture
                         // preview applied — the box the pointer is
                         // dragging, not committed state.
-                        const shown = () => ({
-                          ...clip,
-                          ...(clipPreview()[clip.id] ?? {}),
-                        });
+                        const pv = () => {
+                          const p = clipPreview()[clip.id];
+                          return p && !landed(clip, track.id, p) ? p : undefined;
+                        };
+                        const shown = () => ({ ...clip, ...pv() });
                         return (
                           <div
                             class="pl-clip"
                             classList={{
                               muted: clip.muted,
+                              cut:
+                                clipboard()?.cut === true &&
+                                clipboard()!.ids.includes(clip.id),
                               selected:
                                 selected().has(clip.id) ||
                                 marqueeSel().has(clip.id),
@@ -3617,16 +3824,15 @@ export default function Playlist(props: {
                             data-len={clip.len}
                             data-kind={clip.kind}
                             data-slot={clip.slot}
-                            data-preview={
-                              clipPreview()[clip.id] !== undefined
-                                ? ""
-                                : undefined
-                            }
+                            data-preview={pv() !== undefined ? "" : undefined}
                             aria-selected={selected().has(clip.id)}
                             style={{
                               "--clip-color": `var(--track-${track.color + 1})`,
                               left: px(shown().start),
                               width: px(shown().len),
+                              transform: pv()?.dy
+                                ? `translateY(${pv()!.dy}px)`
+                                : undefined,
                               "box-shadow":
                                 clipPeers(clip).length > 0
                                   ? peerRings(clipPeers(clip))
@@ -3634,8 +3840,8 @@ export default function Playlist(props: {
                             }}
                             title={
                               clip.kind === "audio"
-                                ? `${clipName(clip)} — audio clip: click to select, drag to move, drag an edge to trim, Alt+click to split.`
-                                : `${clipName(clip)} — click to select, drag to move, drag an edge to trim, Alt+click to split, double-click to edit in Steps or Piano.`
+                                ? `${clipName(clip)} — audio clip: click to select, drag to move (also onto another audio track), drag an edge to trim, Alt+click to split.`
+                                : `${clipName(clip)} — click to select, drag to move (also onto another track), drag an edge to trim, Alt+click to split, double-click to edit in Steps or Piano.`
                             }
                             onMouseDown={(e) => onClipMouseDown(e, clip)}
                             onDblClick={(e) => onClipDblClick(e, clip, track)}

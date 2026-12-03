@@ -291,6 +291,7 @@ const normalizePerformance = (p: NotePerformance): NotePerformance => {
       ]),
     );
   }
+  if (p.slur === true) out.slur = true;
   return out;
 };
 
@@ -302,6 +303,7 @@ const stablePerformance = (p: NotePerformance | null | undefined) => {
     bend: q.bend ?? [],
     vibrato: q.vibrato ?? null,
     expr: q.expr ?? [],
+    slur: q.slur ?? false,
   });
 };
 
@@ -1128,19 +1130,22 @@ export default function PianoRoll(props: {
 
   // Phrase gestures on the selected notes (or the whole pattern): the core
   // splits phrases at rests and writes ordinary per-note gestures.
-  const performPhrase = (gestures: Record<string, unknown>[]) => {
+  const performPhrase = (gestures: Record<string, unknown>[], style?: string) => {
     const pid = patternId();
     if (pid === undefined) return;
     const ids = [...selected()];
     run(
       {
         cmd: "set_performance",
-        args: { pattern: pid, phrase: ids.length > 0 ? { note_ids: ids, gestures } : { gestures } },
+        args: {
+          pattern: pid,
+          phrase: { ...(ids.length > 0 ? { note_ids: ids } : {}), gestures, ...(style ? { style } : {}) },
+        },
       },
       (r) => {
         if ((r.value as { warning?: string } | null)?.warning)
           setError({
-            text: "This track plays samples, so only timing (Lay back, Push) changes its sound. Scoops and falls are saved but silent here.",
+            text: "This track plays samples, so only timing (Lay back, Push) changes its sound. Scoops, falls and slurs are saved but silent here.",
           });
       },
     );
@@ -2968,6 +2973,7 @@ export default function PianoRoll(props: {
                     ["fall", "Fall off", "Drop the pitch off the last note of each phrase", { type: "fall" }],
                     ["layback", "Lay back", "Play every note 20 ms behind the beat", { type: "shift", ms: 20 }],
                     ["push", "Push", "Play every note 15 ms ahead of the beat", { type: "shift", ms: -15 }],
+                    ["slur", "Slur", "Join the notes of each phrase: one breath, no new attack", { type: "slur" }],
                   ] as const}
                 >
                   {([key, label, what, gesture]) => (
@@ -2982,6 +2988,24 @@ export default function PianoRoll(props: {
                     </button>
                   )}
                 </For>
+                <select
+                  data-testid="piano-phrase-style"
+                  value=""
+                  disabled={readOnly() || notes().length === 0}
+                  title="Play like… — a player's habits (scoops, vibrato, slurs, falls) on the selected notes, or the whole pattern (one undo step)."
+                  onChange={(e) => {
+                    const style = e.currentTarget.value;
+                    e.currentTarget.value = "";
+                    if (style !== "") performPhrase([], style);
+                  }}
+                >
+                  <option value="">Play like…</option>
+                  <option value="singer">Singer</option>
+                  <option value="balkan_clarinet">Balkan clarinet</option>
+                  <option value="jazz_horn">Jazz horn</option>
+                  <option value="strings">Strings</option>
+                  <option value="guitar">Guitar</option>
+                </select>
               </span>
               <div
                 ref={(el) => {

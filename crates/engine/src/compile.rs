@@ -1560,6 +1560,7 @@ pub fn compile_with_audio(
 ) -> EngineProject {
     let samples_per_tick =
         sample_rate as f64 * 60.0 / (project.tempo_bpm.max(1.0) * f64::from(PPQ));
+    let ms_per_tick = samples_per_tick * 1000.0 / f64::from(sample_rate.max(1));
     let mut ep = EngineProject {
         tempo_bpm: project.tempo_bpm,
         sample_rate,
@@ -1805,12 +1806,26 @@ pub fn compile_with_audio(
             let span_end = offset.saturating_add(*len);
             // Saturating arithmetic: a hand-built Project may carry values
             // materialize would never emit — skip rather than overflow.
+            // Slurs join into one rendered note; kits have no pitch to bend.
+            let slurring = matches!(sampler, SamplerVoice::Gm { .. });
             for rep in 0..span_end.div_ceil(pattern.length_ticks) {
                 let rep_base = rep.saturating_mul(pattern.length_ticks);
+                let slurs = window_slurs(
+                    slurring,
+                    pattern,
+                    rep_base,
+                    offset,
+                    span_end,
+                    swing_d,
+                    ms_per_tick,
+                );
                 for note in &pattern.notes {
                     if note.start >= pattern.length_ticks {
                         continue;
                     }
+                    let Some((note_len, perf)) = sounding(pattern, &slurs, note) else {
+                        continue;
+                    };
                     // The onset's position inside the unrolled loop,
                     // swing-warped like every event (swing only ever
                     // delays, so a pos at or past the span end stays
@@ -1828,11 +1843,10 @@ pub fn compile_with_audio(
                     // cap at the wrap frame — a note must not gate past
                     // the loop end.
                     let off_pos =
-                        rep_base as f64 + swing_warp(note.start.saturating_add(note.len), swing_d);
+                        rep_base as f64 + swing_warp(note.start.saturating_add(note_len), swing_d);
                     let off = ((*start as f64 + off_pos - offset as f64) * ep.samples_per_tick)
                         .round()
                         .max(frame as f64) as u64;
-                    let perf = performed(pattern, &note.id);
                     let (frame, off) = crate::perform::frames(perf, frame, off, sample_rate);
                     let off_frame = match ep.loop_region {
                         Some(l) if frame < l.end => off.min(l.end),
@@ -2054,10 +2068,22 @@ pub fn compile_with_audio(
             // materialize would never emit — skip rather than overflow.
             for rep in 0..span_end.div_ceil(pattern.length_ticks) {
                 let rep_base = rep.saturating_mul(pattern.length_ticks);
+                let slurs = window_slurs(
+                    true,
+                    pattern,
+                    rep_base,
+                    offset,
+                    span_end,
+                    swing_d,
+                    ms_per_tick,
+                );
                 for note in &pattern.notes {
                     if note.start >= pattern.length_ticks {
                         continue;
                     }
+                    let Some((note_len, perf)) = sounding(pattern, &slurs, note) else {
+                        continue;
+                    };
                     let pos = rep_base as f64 + swing_warp(note.start, swing_d);
                     if pos < offset as f64 || pos >= span_end as f64 {
                         continue;
@@ -2067,11 +2093,10 @@ pub fn compile_with_audio(
                     // Synth notes are always gated: `start + len` through
                     // the same swing warp, capped at the loop end.
                     let off_pos =
-                        rep_base as f64 + swing_warp(note.start.saturating_add(note.len), swing_d);
+                        rep_base as f64 + swing_warp(note.start.saturating_add(note_len), swing_d);
                     let off = ((*start as f64 + off_pos - offset as f64) * ep.samples_per_tick)
                         .round()
                         .max(frame as f64) as u64;
-                    let perf = performed(pattern, &note.id);
                     let (frame, off) = crate::perform::frames(perf, frame, off, sample_rate);
                     let len_ms = off.saturating_sub(frame) as f64 * 1000.0 / f64::from(sample_rate);
                     let gestures = crate::perform::Gestures::new(perf, len_ms).map(Box::new);
@@ -2316,6 +2341,44 @@ pub fn compile_with_audio(
     ep.plugin_events.sort_by_key(|e| e.frame);
     ep.audio_events.sort_by_key(|e| e.frame);
     ep
+}
+
+/// Slurs among the notes one loop pass of a clip plays (`[offset,
+/// span_end)`), so a split or trimmed clip never joins notes it cuts off.
+fn window_slurs(
+    enabled: bool,
+    pattern: &rdaw_core::Pattern,
+    rep_base: u64,
+    offset: u64,
+    span_end: u64,
+    swing_d: f64,
+    ms_per_tick: f64,
+) -> std::collections::BTreeMap<String, rdaw_core::phrase::Slurred> {
+    let perf = &pattern.performance;
+    if !enabled || !perf.on || !perf.notes.values().any(|p| p.slur) {
+        return Default::default();
+    }
+    let mut shown = pattern.clone();
+    shown.notes.retain(|n| {
+        let pos = rep_base as f64 + swing_warp(n.start, swing_d);
+        pos >= offset as f64 && pos < span_end as f64
+    });
+    rdaw_core::phrase::slurs(&shown, ms_per_tick)
+}
+
+/// A note's sounding length (ticks) and gestures, slurs joined; `None`
+/// when it plays inside an earlier slurred note.
+fn sounding<'a>(
+    pattern: &'a rdaw_core::Pattern,
+    slurs: &'a std::collections::BTreeMap<String, rdaw_core::phrase::Slurred>,
+    note: &rdaw_core::Note,
+) -> Option<(u64, Option<&'a rdaw_core::NotePerformance>)> {
+    use rdaw_core::phrase::Slurred;
+    match slurs.get(&note.id) {
+        Some(Slurred::Absorbed) => None,
+        Some(Slurred::Head { len, perf }) => Some((*len, Some(perf))),
+        None => Some((note.len, performed(pattern, &note.id))),
+    }
 }
 
 /// The note's gestures when its pattern's performance is on.

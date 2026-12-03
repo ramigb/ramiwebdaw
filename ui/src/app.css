@@ -1200,6 +1200,15 @@ button.browser-folder:hover {
   min-height: 48px;
 }
 
+/* A dragged clip paints over the lanes below it; a cut clip waits faded. */
+.pl-clip[data-preview] {
+  z-index: 5;
+}
+
+.pl-clip.cut {
+  opacity: 0.45;
+}
+
 .pl-clip {
   position: absolute;
   top: 4px;

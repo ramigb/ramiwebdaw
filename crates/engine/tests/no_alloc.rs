@@ -79,6 +79,7 @@ fn gestures() -> rdaw_core::NotePerformance {
             rate_end_hz: Some(7.0),
         }),
         expr: vec![[0.0, 0.3], [40.0, 1.0]],
+        slur: false,
     }
 }
 

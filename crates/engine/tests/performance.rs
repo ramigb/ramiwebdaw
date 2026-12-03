@@ -437,3 +437,71 @@ fn resynth_follows_the_bend() {
     assert!((flat - 261.6).abs() < 8.0, "flat C4, got {flat}");
     assert!((up - 523.3).abs() < 16.0, "octave up, got {up}");
 }
+
+/// A slurred pair renders as one GM note (one attack) that bends to the
+/// second pitch; with the performance off it is two notes again.
+#[test]
+fn slur_joins_two_notes_into_one_attack() {
+    let e = u64::from(PPQ) / 2;
+    let slur = NotePerformance {
+        slur: true,
+        ..Default::default()
+    };
+    let notes = [(69, 0, e, None), (76, e, e, Some(slur))];
+    let on = compile(&build("gm_073", &[], &notes, true), SR);
+    let off = compile(&build("gm_073", &[], &notes, false), SR);
+    assert_eq!(on.events.len(), 1, "one attack for the slurred line");
+    assert_eq!(off.events.len(), 2, "flat: two attacks");
+    let x = left(&render(&build("gm_073", &[], &notes, true)));
+    // 120 bpm: the second note starts at 250 ms; read it after the ramp.
+    let f = pitch_hz(&x, SR as usize * 300 / 1000, SR as usize * 450 / 1000);
+    assert!((f - 659.3).abs() < 15.0, "bent to E5, got {f} Hz");
+    assert_eq!(
+        render(&build("gm_073", &[], &notes, true)),
+        render(&build("gm_073", &[], &notes, true)),
+        "deterministic"
+    );
+}
+
+/// Slurs only join notes the clip plays (a split or trimmed clip keeps its
+/// notes), and a Synth plays a slurred line as one voice.
+#[test]
+fn slur_follows_the_clip_window_and_synths() {
+    let e = u64::from(PPQ) / 2;
+    let slur = NotePerformance {
+        slur: true,
+        ..Default::default()
+    };
+    let notes = [
+        (69, 0, e, None),
+        (76, e, e, Some(slur.clone())),
+        (72, 2 * e, e, Some(slur)),
+    ];
+    let synth = compile(&build("synth_basic", &[], &notes, true), SR);
+    assert_eq!(synth.synth_events.len(), 1, "one synth voice for the line");
+    let window = |offset: u64, len: u64, on: bool| {
+        let mut p = build("gm_073", &[], &notes, on);
+        for c in &mut p.tracks[0].clips {
+            if let rdaw_core::Clip::PatternClip {
+                offset: o, len: l, ..
+            } = c
+            {
+                *o = offset;
+                *l = len;
+            }
+        }
+        compile(&p, SR).events
+    };
+    assert_eq!(
+        window(e, BAR_TICKS - e, true).len(),
+        1,
+        "clip starting at the 2nd note still plays the rest of the line"
+    );
+    let head = window(0, e, true);
+    let flat = window(0, e, false);
+    assert_eq!(head.len(), 1);
+    assert_eq!(
+        head[0].end, flat[0].end,
+        "cut line: head keeps its written length"
+    );
+}

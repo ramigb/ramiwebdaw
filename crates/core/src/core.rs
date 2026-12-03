@@ -1590,11 +1590,17 @@ impl Core {
                 start,
                 len,
             } => self.add_audio_clip(&track, &audio, start, len, &origin),
-            Command::MoveClips { clips, delta } => self.move_clips(&clips, delta, &origin),
+            Command::MoveClips { clips, delta, track } => {
+                self.move_clips(&clips, delta, track.as_deref(), &origin)
+            }
             Command::TrimClip { clip, start, len } => self.trim_clip(&clip, start, len, &origin),
             Command::SplitClip { clip, at } => self.split_clip(&clip, at, &origin),
-            Command::DuplicateClips { clips, delta } => {
-                self.duplicate_clips(&clips, delta, &origin)
+            Command::DuplicateClips {
+                clips,
+                delta,
+                track,
+            } => {
+                self.duplicate_clips(&clips, delta, track.as_deref(), &origin)
             }
             Command::DuplicateRange {
                 start,
@@ -7470,14 +7476,14 @@ impl Core {
         let label = format!("Set performance of \"{}\"", pat.name);
         let mut value = json!({ "performed": perf.len(), "on": on_now });
         if let Some(v) = phrase_value {
-            let silent = ["scoop", "fall", "vibrato"].iter().any(|k| {
+            let silent = ["scoop", "fall", "vibrato", "slur"].iter().any(|k| {
                 v["touched"]
                     .get(*k)
                     .and_then(Value::as_array)
                     .is_some_and(|a| !a.is_empty())
             });
             if silent && timing_only(&project, &pat_id) {
-                value["warning"] = json!("this pattern plays on a sampler: only shift and gate are heard; scoop, fall and vibrato are stored but silent");
+                value["warning"] = json!("this pattern plays on a sampler: only shift and gate are heard; scoop, fall, vibrato and slur are stored but silent");
             }
             value["phrase"] = v;
         }
@@ -8039,11 +8045,17 @@ impl Core {
         &mut self,
         clips: &[String],
         delta: i64,
+        dest: Option<&str>,
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
         let targets = resolve_clips(&project, clips, "clips")?;
-        if delta == 0 {
+        let plan = match dest {
+            Some(d) => Some(self.plan_dest(&project, &targets, d, true)?),
+            None => None,
+        };
+        let crossing = |t: &Track| dest.is_some_and(|d| d != t.id);
+        if delta == 0 && !targets.iter().any(|(t, _)| crossing(t)) {
             return Ok(DispatchOk {
                 value: json!({ "moved": targets.len() }),
                 changed: false,
@@ -8074,26 +8086,45 @@ impl Core {
         }
         // New starts computed before the commit — a repeated id writes
         // the same value twice, it never accumulates the delta.
-        let writes: Vec<(String, i64)> = targets
+        // A clip changing track carries its snapshot (re-pushed there).
+        let mut seen = HashSet::new();
+        let writes: Vec<(String, i64, Option<Clip>)> = targets
             .iter()
-            .map(|(_, c)| {
+            .filter(|(_, c)| seen.insert(clip_id(c)))
+            .map(|(t, c)| {
                 (
                     clip_id(c).to_string(),
                     (clip_start(c) as i128 + delta as i128) as i64,
+                    crossing(t).then(|| (*c).clone()),
                 )
             })
             .collect();
         let count = writes.len();
-        self.commit(
-            origin.clone(),
-            &format!("Move {count} clip(s) by {delta} ticks"),
-            move |root| {
-                for (cid, start) in &writes {
-                    clip_map(root, cid)?.insert("start", *start)?;
+        let label = match dest.and_then(|d| project.tracks.iter().find(|t| t.id == d)) {
+            Some(t) => format!("Move {count} clip(s) by {delta} ticks to \"{}\"", t.name),
+            None => format!("Move {count} clip(s) by {delta} ticks"),
+        };
+        let dest = dest.map(str::to_string);
+        self.commit(origin.clone(), &label, move |root| {
+            if let Some(p) = &plan {
+                p.write_slots(root)?;
+            }
+            for (cid, start, carried) in &writes {
+                match (carried, &plan, &dest) {
+                    (Some(c), Some(p), Some(d)) => {
+                        if let Some((list, i)) = clip_position(root, cid)? {
+                            list.delete(i, 1)?;
+                        }
+                        let c = p.retarget(c);
+                        push_clip_to_list(&clips_container(root, d)?, &c, cid, *start as u64)?;
+                    }
+                    _ => {
+                        clip_map(root, cid)?.insert("start", *start)?;
+                    }
                 }
-                Ok(())
-            },
-        )?;
+            }
+            Ok(())
+        })?;
         Ok(DispatchOk {
             value: json!({ "moved": count }),
             changed: true,
@@ -8385,12 +8416,17 @@ impl Core {
     fn duplicate_clips(
         &mut self,
         clips: &[String],
-        delta: Option<u64>,
+        delta: Option<i64>,
+        dest: Option<&str>,
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
         let targets = resolve_clips(&project, clips, "clips")?;
-        let delta = match delta {
+        let plan = match dest {
+            Some(d) => Some(self.plan_dest(&project, &targets, d, false)?),
+            None => None,
+        };
+        let delta: i64 = match delta {
             Some(d) => d,
             // Default: the copies land right after the selection.
             None => {
@@ -8400,17 +8436,24 @@ impl Core {
                     .min()
                     .unwrap_or(0);
                 let max_end = targets.iter().map(|(_, c)| clip_end(c)).max().unwrap_or(0);
-                max_end - min_start
+                (max_end - min_start).min(i64::MAX as u64) as i64
             }
         };
         for (_, c) in &targets {
-            let start = clip_start(c);
-            if start > i64::MAX as u64 || delta > i64::MAX as u64 - start {
+            let start = clip_start(c) as i128;
+            if start + (delta as i128) < 0 {
+                return Err(invalid_args(format!(
+                    "delta {delta} would place clip \"{}\" before tick 0 (its start is {start}); the minimum allowed delta for it is {}",
+                    clip_id(c),
+                    -start
+                )));
+            }
+            if start + delta as i128 > i64::MAX as i128 {
                 return Err(invalid_args(format!(
                     "delta {delta} would place clip \"{}\" past the maximum tick {} (its start is {start}); the maximum allowed delta for it is {}",
                     clip_id(c),
                     i64::MAX,
-                    i64::MAX as u64 - start
+                    i64::MAX as i128 - start
                 )));
             }
         }
@@ -8418,7 +8461,11 @@ impl Core {
         // of the originals, never of other copies.
         let mut copies: Vec<(String, Clip, String)> = Vec::with_capacity(targets.len());
         for (t, c) in &targets {
-            copies.push((t.id.clone(), (*c).clone(), self.next_id()));
+            let (tid, c) = match &plan {
+                Some(p) => (p.dest.clone(), p.retarget(c)),
+                None => (t.id.clone(), (*c).clone()),
+            };
+            copies.push((tid, c, self.next_id()));
         }
         let new_ids: Vec<String> = copies.iter().map(|(_, _, id)| id.clone()).collect();
         let count = copies.len();
@@ -8426,9 +8473,13 @@ impl Core {
             origin.clone(),
             &format!("Duplicate {count} clip(s)"),
             move |root| {
+                if let Some(p) = &plan {
+                    p.write_slots(root)?;
+                }
                 for (tid, c, nid) in &copies {
                     let list = clips_container(root, tid)?;
-                    push_clip_to_list(&list, c, nid, clip_start(c) + delta)?;
+                    let start = (clip_start(c) as i128 + delta as i128) as u64;
+                    push_clip_to_list(&list, c, nid, start)?;
                 }
                 Ok(())
             },
@@ -9362,6 +9413,98 @@ impl Core {
     /// a new slot on the same track (fresh pattern and note ids, same
     /// active and keeper index) and repoints only this clip — inside
     /// ONE commit.
+    /// Fresh copies of every variant of `slot`: new pattern and note ids,
+    /// performance gestures re-keyed to the new note ids.
+    fn fork_patterns(&mut self, project: &Project, slot: &Slot) -> Result<Vec<Pattern>, CoreError> {
+        let mut copies = Vec::with_capacity(slot.variants.len());
+        for v in &slot.variants {
+            let Some(pat) = project.patterns.get(v) else {
+                return Err(unknown_pattern_err(project, v));
+            };
+            let mut copy = pat.clone();
+            copy.id = self.next_id();
+            let mut perf = BTreeMap::new();
+            for n in &mut copy.notes {
+                let id = self.next_id();
+                if let Some(p) = copy.performance.notes.remove(&n.id) {
+                    perf.insert(id.clone(), p);
+                }
+                n.id = id;
+            }
+            copy.performance.notes = perf;
+            copies.push(copy);
+        }
+        Ok(copies)
+    }
+
+    /// Checks that every clip may live on track `dest` and picks the slot
+    /// each incoming pattern clip plays there: its own slot re-pointed
+    /// when `moving` takes every clip of that slot along, else a fork.
+    fn plan_dest(
+        &mut self,
+        project: &Project,
+        targets: &[(&Track, &Clip)],
+        dest: &str,
+        moving: bool,
+    ) -> Result<DestPlan, CoreError> {
+        let Some(dt) = project.tracks.iter().find(|t| t.id == dest) else {
+            return Err(unknown_track_err(project, dest));
+        };
+        let dest_audio = matches!(dt.kind, TrackKind::Audio { .. });
+        let moved: HashSet<&str> = targets.iter().map(|(_, c)| clip_id(c)).collect();
+        let mut plan = DestPlan {
+            dest: dest.to_string(),
+            repoint: Vec::new(),
+            forks: Vec::new(),
+            slot_map: HashMap::new(),
+        };
+        for (t, c) in targets {
+            let is_audio = matches!(c, Clip::AudioClip { .. });
+            if is_audio != dest_audio {
+                let (kind, want) = if is_audio {
+                    ("an audio", "audio")
+                } else {
+                    ("a pattern", "instrument")
+                };
+                let ok: Vec<String> = project
+                    .tracks
+                    .iter()
+                    .filter(|t| matches!(t.kind, TrackKind::Audio { .. }) == is_audio)
+                    .map(|t| format!("{} (\"{}\")", t.id, t.name))
+                    .collect();
+                return Err(invalid_args(format!(
+                    "clip \"{}\" is {kind} clip and track \"{dest}\" (\"{}\") is not an {want} track. {want} tracks: {}",
+                    clip_id(c),
+                    dt.name,
+                    if ok.is_empty() { "none".to_string() } else { ok.join(", ") }
+                )));
+            }
+            let Clip::PatternClip { slot, .. } = c else {
+                continue;
+            };
+            if t.id == dest || plan.slot_map.contains_key(slot) {
+                continue;
+            }
+            let Some(sl) = project.slots.get(slot) else {
+                return Err(unknown_slot_err(project, slot));
+            };
+            let whole = project.tracks.iter().flat_map(|t| &t.clips).all(|o| {
+                !matches!(o, Clip::PatternClip { slot: s, .. } if s == slot)
+                    || moved.contains(clip_id(o))
+            });
+            if moving && whole {
+                plan.repoint.push(slot.clone());
+                plan.slot_map.insert(slot.clone(), slot.clone());
+            } else {
+                let copies = self.fork_patterns(project, sl)?;
+                let id = self.next_id();
+                plan.slot_map.insert(slot.clone(), id.clone());
+                plan.forks.push((id, sl.active, sl.keeper, copies));
+            }
+        }
+        Ok(plan)
+    }
+
     fn make_slot_unique(&mut self, clip: &str, origin: &Origin) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
         let (track, c) = resolve_clip(&project, clip)?;
@@ -9377,45 +9520,16 @@ impl Core {
                 "clip \"{clip}\" references slot \"{slot}\", which is not in the project"
             )));
         };
-        // Fresh copies of every variant: new pattern and note ids.
-        let mut copies: Vec<Pattern> = Vec::with_capacity(slot.variants.len());
-        for v in &slot.variants {
-            let Some(pat) = project.patterns.get(v) else {
-                return Err(unknown_pattern_err(&project, v));
-            };
-            let mut copy = pat.clone();
-            copy.id = self.next_id();
-            for n in &mut copy.notes {
-                n.id = self.next_id();
-            }
-            copies.push(copy);
-        }
+        let copies = self.fork_patterns(&project, slot)?;
         let new_slot_id = self.next_id();
         let new_pids: Vec<String> = copies.iter().map(|p| p.id.clone()).collect();
-        let pids_in = new_pids.clone();
-        let (tid, active, keeper) = (track.id.clone(), slot.active as i64, slot.keeper);
+        let (tid, active, keeper) = (track.id.clone(), slot.active, slot.keeper);
         let (sl, cid) = (new_slot_id.clone(), clip.to_string());
         self.commit(
             origin.clone(),
             &format!("Make clip \"{clip}\" unique"),
             move |root| {
-                let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
-                for pat in &copies {
-                    write_pattern_map(&patterns, pat)?;
-                }
-                let slots = root.ensure_mergeable_map(K_SLOTS)?;
-                let sm = slots.insert_container(&sl, LoroMap::new())?;
-                sm.insert("id", sl.clone())?;
-                sm.insert("track", tid)?;
-                let variants = sm.insert_container("variants", LoroList::new())?;
-                for pid in &pids_in {
-                    variants.push(pid.clone())?;
-                }
-                sm.insert("active", active)?;
-                sm.insert(
-                    "keeper",
-                    keeper.map_or(LoroValue::Null, |k| LoroValue::I64(k as i64)),
-                )?;
+                write_forked_slot(root, &sl, &tid, active, keeper, &copies)?;
                 clip_map(root, &cid)?.insert("slot", sl)?;
                 Ok(())
             },
@@ -18085,6 +18199,72 @@ fn write_audio_entry(
 /// Writes `pat` as a fresh pattern map inside a commit — the same
 /// layout `create_pattern` writes; used by `make_slot_unique` for the
 /// forked variant copies.
+/// Where clips land on a destination track (`Core::plan_dest`).
+struct DestPlan {
+    dest: String,
+    /// Slots that move whole: only their `track` changes.
+    repoint: Vec<String>,
+    /// New slots: (id, active, keeper, pattern copies).
+    forks: Vec<(String, usize, Option<usize>, Vec<Pattern>)>,
+    /// Old slot id → the slot the clip plays on `dest`.
+    slot_map: HashMap<String, String>,
+}
+
+impl DestPlan {
+    fn write_slots(&self, root: &LoroMap) -> LoroResult<()> {
+        let slots = root.ensure_mergeable_map(K_SLOTS)?;
+        for s in &self.repoint {
+            if let Some(ValueOrContainer::Container(Container::Map(sm))) = slots.get(s) {
+                sm.insert("track", self.dest.clone())?;
+            }
+        }
+        for (id, active, keeper, copies) in &self.forks {
+            write_forked_slot(root, id, &self.dest, *active, *keeper, copies)?;
+        }
+        Ok(())
+    }
+
+    /// The clip as it lands on `dest` (pattern clips switch slot).
+    fn retarget(&self, c: &Clip) -> Clip {
+        let mut c = c.clone();
+        if let Clip::PatternClip { slot, .. } = &mut c {
+            if let Some(s) = self.slot_map.get(slot) {
+                *slot = s.clone();
+            }
+        }
+        c
+    }
+}
+
+/// Writes a new slot on `track` holding `copies` (already fresh ids).
+fn write_forked_slot(
+    root: &LoroMap,
+    slot: &str,
+    track: &str,
+    active: usize,
+    keeper: Option<usize>,
+    copies: &[Pattern],
+) -> LoroResult<()> {
+    let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
+    for pat in copies {
+        write_pattern_map(&patterns, pat)?;
+    }
+    let slots = root.ensure_mergeable_map(K_SLOTS)?;
+    let sm = slots.insert_container(slot, LoroMap::new())?;
+    sm.insert("id", slot)?;
+    sm.insert("track", track)?;
+    let variants = sm.insert_container("variants", LoroList::new())?;
+    for p in copies {
+        variants.push(p.id.clone())?;
+    }
+    sm.insert("active", active as i64)?;
+    sm.insert(
+        "keeper",
+        keeper.map_or(LoroValue::Null, |k| LoroValue::I64(k as i64)),
+    )?;
+    Ok(())
+}
+
 pub(crate) fn write_pattern_map(patterns: &LoroMap, pat: &Pattern) -> LoroResult<()> {
     let pm = patterns.insert_container(&pat.id, LoroMap::new())?;
     pm.insert("id", pat.id.clone())?;
@@ -19610,6 +19790,7 @@ mod tests {
             Command::MoveClips {
                 clips: vec![clip.clone()],
                 delta: 3840,
+                track: None,
             },
             Origin::Agent(b_peer.to_string()),
         )
