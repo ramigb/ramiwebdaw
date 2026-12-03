@@ -1838,7 +1838,7 @@
         "type": "object"
       },
       {
-        "description": "Move clips on their tracks' timelines.\n\n`clips`: ids of existing clips — clip ids are unique across\ntracks (`get_track` → `track.clips[].id`); unknown ids error\nand list the valid clip ids grouped by track. `delta`: signed\ndistance in ticks — positive moves later, negative earlier\n(PPQ 960, 4/4: 1 bar = 3840, one step = 240). Every clip shifts\nby the same delta. If any clip would land before tick 0 or past\nthe maximum tick the whole call errors and names the allowed\ndelta bounds. `delta` 0 is a no-op: `changed:false`, no undo\nstep. Returns `{\"moved\":<count>}`. Undoable — one call is one\nundo step.\n\nExample: `{\"cmd\":\"move_clips\",\"args\":{\"clips\":[\"c3f9k1\"],\"delta\":3840}}`",
+        "description": "Move clips on their tracks' timelines.\n\n`clips`: ids of existing clips — clip ids are unique across\ntracks (`get_track` → `track.clips[].id`); unknown ids error\nand list the valid clip ids grouped by track. `delta`: signed\ndistance in ticks — positive moves later, negative earlier\n(PPQ 960, 4/4: 1 bar = 3840, one step = 240). Every clip shifts\nby the same delta. If any clip would land before tick 0 or past\nthe maximum tick the whole call errors and names the allowed\ndelta bounds. `delta` 0 is a no-op: `changed:false`, no undo\nstep. `track`: optional destination track — every clip moves\nthere (pattern clips need an instrument track, audio clips an\naudio track); a pattern clip keeps its slot when all clips of\nthat slot move along, else it gets its own copy of the patterns.\nReturns `{\"moved\":<count>}`. Undoable — one call is one undo step.\n\nExample: `{\"cmd\":\"move_clips\",\"args\":{\"clips\":[\"c3f9k1\"],\"delta\":3840}}`",
         "properties": {
           "args": {
             "properties": {
@@ -1850,9 +1850,16 @@
                 "type": "array"
               },
               "delta": {
-                "description": "Signed tick distance applied to every clip's start.",
+                "description": "Ticks added to every clip's start.",
                 "format": "int64",
                 "type": "integer"
+              },
+              "track": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -1952,7 +1959,7 @@
         "type": "object"
       },
       {
-        "description": "Duplicate clips, linked to the same slots.\n\n`clips`: ids of existing clips (clip ids are unique across\ntracks; unknown ids error and list the valid clip ids grouped\nby track). Copies stay LINKED: they share the original's slot,\nso editing its pattern changes every linked clip — use\n`make_slot_unique` to fork one. `delta`: ticks added to each\noriginal's start (≥ 0); omitted, the copies land right after\nthe selection — `max(clip end) − min(clip start)` over the\ngiven clips. Copies keep the length, pattern offset and muted\nstate. Returns `{\"clip_ids\":[...]}` — the new ids in input\norder. Undoable.\n\nExample: `{\"cmd\":\"duplicate_clips\",\"args\":{\"clips\":[\"c3f9k1\"],\"delta\":7680}}`",
+        "description": "Duplicate clips, linked to the same slots.\n\n`clips`: ids of existing clips (clip ids are unique across\ntracks; unknown ids error and list the valid clip ids grouped\nby track). Copies stay LINKED: they share the original's slot,\nso editing its pattern changes every linked clip — use\n`make_slot_unique` to fork one. `delta`: ticks added to each\noriginal's start (≥ 0); omitted, the copies land right after\nthe selection — `max(clip end) − min(clip start)` over the\ngiven clips; negative moves copies earlier (none before tick 0).\n`track`: optional destination track (same kind rules as\n`move_clips`); pattern copies on another track get their own\ncopy of the patterns, not linked. Copies keep the length,\npattern offset and muted state. Returns `{\"clip_ids\":[...]}` —\nthe new ids in input order. Undoable.\n\nExample: `{\"cmd\":\"duplicate_clips\",\"args\":{\"clips\":[\"c3f9k1\"],\"delta\":7680}}`",
         "properties": {
           "args": {
             "properties": {
@@ -1965,11 +1972,17 @@
               },
               "delta": {
                 "default": null,
-                "description": "Ticks added to each copy's start (≥ 0). Default: the\nselection's length `max(end) − min(start)`, placing copies\nright after it.",
-                "format": "uint64",
-                "minimum": 0,
+                "description": "Ticks added to each copy's start. Default: right after\nthe selection.",
+                "format": "int64",
                 "type": [
                   "integer",
+                  "null"
+                ]
+              },
+              "track": {
+                "default": null,
+                "type": [
+                  "string",
                   "null"
                 ]
               }

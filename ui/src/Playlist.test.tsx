@@ -5,6 +5,7 @@ import Playlist from "./Playlist";
 import { bindPeers, inSession, peerColor, pollPeers } from "./peers";
 import type { ProjectContext } from "./store";
 import { FakeTransport } from "./transport/fake";
+import type { Command } from "./transport";
 
 afterEach(() => {
   cleanup();
@@ -769,6 +770,93 @@ describe("playlist clip gestures", () => {
       expect(c.hasAttribute("data-preview")).toBe(false);
     });
     expect(getByTestId("playlist").querySelector(".field-error")).toBeNull();
+  });
+
+  it("a released drag stays where it was dropped until the move lands (no bounce-back)", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport);
+    const { getByTestId } = await renderPlaylist(transport);
+    const real = transport.dispatch.bind(transport);
+    let land!: () => void;
+    vi.spyOn(transport, "dispatch").mockImplementation((c: unknown) =>
+      (c as Command).cmd === "move_clips"
+        ? new Promise((res) => (land = () => res(real(c))))
+        : real(c),
+    );
+    const el = getByTestId(`playlist-clip-${clip}`);
+    fireEvent.mouseDown(el, { clientX: 10, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 140 });
+    fireEvent.mouseUp(window, { clientX: 140 });
+    // The commit is still in flight: the clip stays at the drop spot.
+    await new Promise((r) => setTimeout(r, 0));
+    const held = getByTestId(`playlist-clip-${clip}`);
+    expect(held.getAttribute("data-start")).toBe("0");
+    expect(held.style.left).toBe(`${BAR / TICKS_PER_PX}px`);
+    land();
+    await waitFor(() => {
+      const c = getByTestId(`playlist-clip-${clip}`);
+      expect(c.getAttribute("data-start")).toBe(String(BAR));
+      expect(c.hasAttribute("data-preview")).toBe(false);
+    });
+  });
+
+  it("Copy, click another instrument track's lane, Paste: the clip lands there at the playhead", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport, { start: BAR });
+    const { track: guitar } = await seedTrack(transport);
+    const { getByTestId, container } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${clip}`), { clientX: 10, button: 0 });
+    fireEvent.mouseUp(window, { clientX: 10 });
+    fireEvent.click(getByTestId("clip-copy"));
+    const lane = container.querySelector(`.pl-lane-clips[data-track-id="${guitar}"]`)!;
+    fireEvent.mouseDown(lane, { clientX: 300, button: 0 });
+    fireEvent.mouseUp(window, { clientX: 300 });
+    fireEvent.click(getByTestId("clip-paste"));
+
+    await waitFor(() =>
+      expect(callsOf(spy, "duplicate_clips")[0]?.[0]).toEqual({
+        cmd: "duplicate_clips",
+        args: { clips: [clip], delta: -BAR, track: guitar },
+      }),
+    );
+    // Lanes re-render on every mirror update: query afresh.
+    await waitFor(() =>
+      expect(
+        container.querySelectorAll(`.pl-lane-clips[data-track-id="${guitar}"] .pl-clip`),
+      ).toHaveLength(1),
+    );
+    expect(getByTestId("playlist").querySelector(".field-error")).toBeNull();
+  });
+
+  it("Cut then Paste moves the clip; pasting audio onto an instrument track says why not", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport);
+    const { track: other } = await seedTrack(transport);
+    const { getByTestId, container } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${clip}`), { clientX: 10, button: 0 });
+    fireEvent.mouseUp(window, { clientX: 10 });
+    fireEvent.click(getByTestId("clip-cut"));
+    expect(getByTestId(`playlist-clip-${clip}`).classList.contains("cut")).toBe(true);
+    const lane = container.querySelector(`.pl-lane-clips[data-track-id="${other}"]`)!;
+    fireEvent.mouseDown(lane, { clientX: 300, button: 0 });
+    fireEvent.mouseUp(window, { clientX: 300 });
+    fireEvent.click(getByTestId("clip-paste"));
+    await waitFor(() =>
+      expect(callsOf(spy, "move_clips")[0]?.[0]).toEqual({
+        cmd: "move_clips",
+        args: { clips: [clip], delta: 0, track: other },
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector(`.pl-lane-clips[data-track-id="${other}"] [data-clip-id="${clip}"]`),
+      ).not.toBeNull();
+      expect(getByTestId("clip-paste").hasAttribute("disabled")).toBe(true);
+    });
   });
 
   it("a drag that snaps to a zero delta dispatches nothing", async () => {

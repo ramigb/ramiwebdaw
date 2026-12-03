@@ -611,9 +611,10 @@ export type Command =
          */
         clips: string[];
         /**
-         * Signed tick distance applied to every clip's start.
+         * Ticks added to every clip's start.
          */
         delta: number;
+        track?: string | null;
         [k: string]: unknown;
       };
       cmd: "move_clips";
@@ -663,11 +664,11 @@ export type Command =
          */
         clips: string[];
         /**
-         * Ticks added to each copy's start (≥ 0). Default: the
-         * selection's length `max(end) − min(start)`, placing copies
-         * right after it.
+         * Ticks added to each copy's start. Default: right after
+         * the selection.
          */
         delta?: number | null;
+        track?: string | null;
         [k: string]: unknown;
       };
       cmd: "duplicate_clips";

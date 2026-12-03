@@ -903,15 +903,20 @@ pub enum Command {
     /// by the same delta. If any clip would land before tick 0 or past
     /// the maximum tick the whole call errors and names the allowed
     /// delta bounds. `delta` 0 is a no-op: `changed:false`, no undo
-    /// step. Returns `{"moved":<count>}`. Undoable — one call is one
-    /// undo step.
+    /// step. `track`: optional destination track — every clip moves
+    /// there (pattern clips need an instrument track, audio clips an
+    /// audio track); a pattern clip keeps its slot when all clips of
+    /// that slot move along, else it gets its own copy of the patterns.
+    /// Returns `{"moved":<count>}`. Undoable — one call is one undo step.
     ///
     /// Example: `{"cmd":"move_clips","args":{"clips":["c3f9k1"],"delta":3840}}`
     MoveClips {
         /// Ids of the clips to move; at least one required.
         clips: Vec<String>,
-        /// Signed tick distance applied to every clip's start.
+        /// Ticks added to every clip's start.
         delta: i64,
+        #[serde(default)]
+        track: Option<String>,
     },
 
     /// Trim a clip's edges (non-destructive).
@@ -979,19 +984,23 @@ pub enum Command {
     /// `make_slot_unique` to fork one. `delta`: ticks added to each
     /// original's start (≥ 0); omitted, the copies land right after
     /// the selection — `max(clip end) − min(clip start)` over the
-    /// given clips. Copies keep the length, pattern offset and muted
-    /// state. Returns `{"clip_ids":[...]}` — the new ids in input
-    /// order. Undoable.
+    /// given clips; negative moves copies earlier (none before tick 0).
+    /// `track`: optional destination track (same kind rules as
+    /// `move_clips`); pattern copies on another track get their own
+    /// copy of the patterns, not linked. Copies keep the length,
+    /// pattern offset and muted state. Returns `{"clip_ids":[...]}` —
+    /// the new ids in input order. Undoable.
     ///
     /// Example: `{"cmd":"duplicate_clips","args":{"clips":["c3f9k1"],"delta":7680}}`
     DuplicateClips {
         /// Ids of the clips to copy; at least one required.
         clips: Vec<String>,
-        /// Ticks added to each copy's start (≥ 0). Default: the
-        /// selection's length `max(end) − min(start)`, placing copies
-        /// right after it.
+        /// Ticks added to each copy's start. Default: right after
+        /// the selection.
         #[serde(default)]
-        delta: Option<u64>,
+        delta: Option<i64>,
+        #[serde(default)]
+        track: Option<String>,
     },
 
     /// Copy every clip that overlaps `[start, end)` to `to` (ticks,
@@ -5371,6 +5380,7 @@ mod tests {
                 Command::MoveClips {
                     clips: vec![],
                     delta: 0,
+                    track: None,
                 },
                 "move_clips",
             ),
@@ -5393,6 +5403,7 @@ mod tests {
                 Command::DuplicateClips {
                     clips: vec![],
                     delta: None,
+                    track: None,
                 },
                 "duplicate_clips",
             ),
@@ -5929,6 +5940,7 @@ mod tests {
             Command::MoveClips {
                 clips: vec![],
                 delta: 0,
+                track: None,
             },
             Command::TrimClip {
                 clip: String::new(),
@@ -5942,6 +5954,7 @@ mod tests {
             Command::DuplicateClips {
                 clips: vec![],
                 delta: None,
+                track: None,
             },
             Command::DuplicateRange {
                 start: 0,

@@ -920,6 +920,7 @@ fn audio_clip_move_duplicate_delete_and_mute() {
         Command::MoveClips {
             clips: vec![clip.clone()],
             delta: 3840,
+            track: None,
         },
     )
     .unwrap();
@@ -954,6 +955,7 @@ fn audio_clip_move_duplicate_delete_and_mute() {
         Command::DuplicateClips {
             clips: vec![clip.clone()],
             delta: None,
+            track: None,
         },
     )
     .unwrap();
@@ -967,6 +969,44 @@ fn audio_clip_move_duplicate_delete_and_mute() {
         panic!("audio clip")
     };
     assert_eq!(takes[0].audio, audio);
+
+    // An audio clip moves to another audio track, never to an
+    // instrument track (the error lists the audio tracks).
+    let other = add_audio_track(&mut core);
+    let inst = cmd(
+        &mut core,
+        Command::AddTrack {
+            kind: "instrument".to_string(),
+            instrument_preset: None,
+            name: None,
+            index: None,
+        },
+    )
+    .unwrap()["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let e = cmd_err(
+        &mut core,
+        Command::MoveClips {
+            clips: vec![dup.clone()],
+            delta: 0,
+            track: Some(inst),
+        },
+    )
+    .to_string();
+    assert!(e.contains(&other) && e.contains("audio tracks"), "{e}");
+    cmd(
+        &mut core,
+        Command::MoveClips {
+            clips: vec![dup.clone()],
+            delta: -3840,
+            track: Some(other.clone()),
+        },
+    )
+    .unwrap();
+    assert_eq!(audio_clip(&core, &other, &dup), (3840, 3840, 0.0));
+    assert_eq!(track(&core, &track_id).clips.len(), 1);
 
     // delete_clips removes audio clips like pattern clips.
     cmd(
