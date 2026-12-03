@@ -863,7 +863,7 @@ describe("playlist clip gestures", () => {
 
     fireEvent.mouseDown(getByTestId(`playlist-clip-${clip}`), { clientX: 10, button: 0 });
     fireEvent.mouseUp(window, { clientX: 10 });
-    fireEvent.click(getByTestId("clip-cut"));
+    fireEvent.keyDown(getByTestId("playlist"), { key: "x", ctrlKey: true });
     expect(getByTestId(`playlist-clip-${clip}`).classList.contains("cut")).toBe(true);
     const lane = container.querySelector(`.pl-lane-clips[data-track-id="${other}"]`)!;
     fireEvent.mouseDown(lane, { clientX: 300, button: 0 });

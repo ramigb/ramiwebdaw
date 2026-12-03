@@ -78,7 +78,6 @@ import {
   FoldVertical,
   Plus,
   Scissors,
-  ScissorsLineDashed,
   Trash2,
   UnfoldVertical,
   Unlink,
@@ -3156,26 +3155,17 @@ export default function Playlist(props: {
           <button
             type="button"
             data-testid="clip-copy"
+            aria-label="Copy"
             disabled={selClips().length === 0}
-            title="Copy the selected clips (Ctrl+C), then click a track's lane and Paste."
+            title="Copy the selected clips (Ctrl+C; Ctrl+X cuts them so Paste moves them), then click a track's lane and Paste. To move clips to another track, you can also drag them onto its lane."
             onClick={() => copySelection(false)}
           >
             <ClipboardCopy />
-            Copy
-          </button>
-          <button
-            type="button"
-            data-testid="clip-cut"
-            disabled={selClips().length === 0}
-            title="Cut the selected clips (Ctrl+X): they move when you Paste."
-            onClick={() => copySelection(true)}
-          >
-            <ScissorsLineDashed />
-            Cut
           </button>
           <button
             type="button"
             data-testid="clip-paste"
+            aria-label="Paste"
             disabled={clipboard() === null}
             title={`Paste at the playhead on ${
               tracks().find((t) => t.id === pasteTrack())?.name ??
@@ -3184,7 +3174,6 @@ export default function Playlist(props: {
             onClick={() => void pasteClips()}
           >
             <ClipboardPaste />
-            Paste
           </button>
           <button
             type="button"
