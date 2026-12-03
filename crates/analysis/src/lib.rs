@@ -54,10 +54,10 @@ pub use resynth::{
 pub use silences::silences;
 pub use spectrogram::{spectrogram_png, PlotRect, Spectrogram, SpectrogramOpts, XAxis, PPQ};
 pub use stereo::{
-    analyze_artifacts, analyze_stereo, ArtifactReport, ClickEvent, ClicksReport, ClippingReport,
-    DcOffsetReport, LowEndStereoReport, StereoReport, CLICK_JND_AMP, CLIP_RUN_JND_SAMPLES,
-    DC_OFFSET_JND, LOW_END_CUTOFF_HZ, LOW_END_MONO_JND_DB, PHASE_CANCEL_JND_DB,
-    STEREO_BALANCE_JND_DB, TRUE_PEAK_OVERSHOOT_JND_DB,
+    analyze_artifacts, analyze_artifacts_except, analyze_stereo, ArtifactReport, ClickEvent,
+    ClicksReport, ClippingReport, DcOffsetReport, LowEndStereoReport, StereoReport, CLICK_JND_AMP,
+    CLIP_RUN_JND_SAMPLES, DC_OFFSET_JND, LOW_END_CUTOFF_HZ, LOW_END_MONO_JND_DB,
+    PHASE_CANCEL_JND_DB, STEREO_BALANCE_JND_DB, TRUE_PEAK_OVERSHOOT_JND_DB,
 };
 pub use timing::{
     analyze_stem_timing, detect_flams, ratio_to_d_prime, timing_jnd_ms, AudibilityTier,

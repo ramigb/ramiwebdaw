@@ -11,8 +11,9 @@
 use std::f64::consts::PI;
 
 use rdaw_analysis::{
-    analyze_artifacts, analyze_audio_clip_tuning, analyze_stem_tuning, analyze_stereo,
-    detect_unison_beating, midi_to_hz, AudibilityTier, BeatingRelation, ExpectedNote,
+    analyze_artifacts, analyze_artifacts_except, analyze_audio_clip_tuning, analyze_stem_tuning,
+    analyze_stereo, detect_unison_beating, midi_to_hz, AudibilityTier, BeatingRelation,
+    ExpectedNote,
 };
 
 const SR: u32 = 48_000;
@@ -438,4 +439,9 @@ fn artifacts_detects_clipping_dc_and_clicks_without_false_positives() {
     times.sort_by(f64::total_cmp);
     assert!((times[0] - 0.25).abs() < 0.003, "cut time: {:.4}", times[0]);
     assert!((times[1] - 0.60).abs() < 0.003, "pop time: {:.4}", times[1]);
+
+    // A drum hit's onset at the pop hides only the pop; the cut is still a click.
+    let art_hit = analyze_artifacts_except(&click_lr, SR, &[0.60]);
+    assert_eq!(art_hit.clicks.count, 1, "{:?}", art_hit.clicks.events);
+    assert!((art_hit.clicks.events[0].time_sec - 0.25).abs() < 0.003);
 }

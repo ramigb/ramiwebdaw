@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rdaw_analysis::{
-    analyze_artifacts, analyze_audio_clip_tuning, analyze_audio_diff, analyze_masking,
+    analyze_artifacts_except, analyze_audio_clip_tuning, analyze_audio_diff, analyze_masking,
     analyze_pumping, analyze_stem_timing, analyze_stem_tuning, analyze_stereo,
     analyze_tonal_balance, detect_flams, detect_unison_beating, lra_stereo, lufs_integrated_stereo,
     midi_note_name, onsets, ratio_to_d_prime, timing_jnd_ms, true_peak_db_stereo, ArtifactReport,
@@ -241,6 +241,19 @@ where
         ));
     }
     let frames = (end_frame - start_frame) as usize;
+
+    // Drum-hit onsets per track, in seconds into the render: a kit sample
+    // that starts at full level is a hit, not a click.
+    let mut kit_attacks: Vec<Vec<f64>> = vec![Vec::new(); render.tracks.len()];
+    for e in &ep.events {
+        let t = e.bus as usize;
+        if (start_frame..end_frame).contains(&e.frame)
+            && render.tracks.get(t).is_some_and(is_percussion_kit)
+        {
+            kit_attacks[t].push((e.frame - start_frame) as f64 / f64::from(HEAR_RATE));
+        }
+    }
+    let all_attacks = kit_attacks.concat();
 
     // 1. Single-pass offline stem render (exact sidechain, sends, master FX).
     // Tap only what is analyzed: the selected tracks, every return (masking
@@ -601,7 +614,7 @@ where
 
     // 8. Stereo image, mono phase compatibility, and technical artifacts (mix + per-track).
     let mix_stereo = analyze_stereo(&stems.master, HEAR_RATE);
-    let mix_artifacts = analyze_artifacts(&stems.master, HEAR_RATE);
+    let mix_artifacts = analyze_artifacts_except(&stems.master, HEAR_RATE, &all_attacks);
 
     let mut per_track_stereo: Vec<(String, String, StereoReport)> = Vec::new();
     let mut clip_culprits: Vec<(String, String, f64, usize, f64)> = Vec::new();
@@ -616,7 +629,7 @@ where
         let st = analyze_stereo(stem_lr, HEAR_RATE);
         per_track_stereo.push((track.id.clone(), track.name.clone(), st));
 
-        let art = analyze_artifacts(stem_lr, HEAR_RATE);
+        let art = analyze_artifacts_except(stem_lr, HEAR_RATE, &kit_attacks[idx]);
         if art.clipping.clip_events > 0 || art.clipping.true_peak_overshoot_db > 0.0 {
             clip_culprits.push((
                 track.id.clone(),
