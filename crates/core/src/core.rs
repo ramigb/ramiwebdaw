@@ -11,7 +11,7 @@
 //! and the valid options or an example call.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
@@ -1542,8 +1542,13 @@ impl Core {
             Command::UpdateNotes { pattern, updates } => {
                 self.update_notes(&pattern, &updates, &origin)
             }
-            Command::SetPerformance { pattern, notes, on } => {
-                self.set_performance(&pattern, &notes, on, &origin)
+            Command::SetPerformance {
+                pattern,
+                notes,
+                on,
+                phrase,
+            } => {
+                self.set_performance(&pattern, &notes, on, phrase.as_ref(), &origin)
             }
             Command::SetSwing { pattern, amount } => self.set_swing(&pattern, amount, &origin),
             Command::SetPatternLength {
@@ -7383,11 +7388,12 @@ impl Core {
         pattern: &str,
         notes: &[NoteGestures],
         on: Option<bool>,
+        phrase: Option<&crate::command::PhraseGestures>,
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
-        if notes.is_empty() && on.is_none() {
+        if notes.is_empty() && on.is_none() && phrase.is_none() {
             return Err(invalid_args(
-                "set_performance needs `notes` (at least one {id, gestures}) and/or `on`",
+                "set_performance needs `notes` (at least one {id, gestures}), `phrase` and/or `on`",
             ));
         }
         let project = self.doc.materialize().project;
@@ -7414,31 +7420,61 @@ impl Core {
                 }
             }
         }
-        // Per-note keys, so peers editing different notes both win.
-        let mut performed: HashSet<&str> =
-            pat.performance.notes.keys().map(String::as_str).collect();
-        let changes: Vec<(String, Option<String>)> = notes
-            .iter()
-            .map(|n| match &n.gestures {
+        // `notes` first, then `phrase` on top; only touched ids are written.
+        let mut perf = pat.performance.notes.clone();
+        let mut touched: BTreeSet<String> = BTreeSet::new();
+        for n in notes {
+            match &n.gestures {
                 Some(g) => {
-                    performed.insert(n.id.as_str());
                     let mut g = g.clone();
                     g.clamp();
-                    (
-                        n.id.clone(),
-                        Some(serde_json::to_string(&g).unwrap_or_default()),
-                    )
+                    perf.insert(n.id.clone(), g);
                 }
                 None => {
-                    performed.remove(n.id.as_str());
-                    (n.id.clone(), None)
+                    perf.remove(&n.id);
                 }
+            }
+            touched.insert(n.id.clone());
+        }
+        let mut phrase_value = None;
+        if let Some(ph) = phrase {
+            let ms_per_tick = 60_000.0 / (project.tempo_bpm.max(1.0) * f64::from(PPQ));
+            let v = crate::phrase::apply(pat, &mut perf, ph, ms_per_tick).map_err(invalid_args)?;
+            for ids in v["touched"]
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.values())
+            {
+                touched.extend(
+                    ids.as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(String::from),
+                );
+            }
+            phrase_value = Some(v);
+        }
+        // Per-note keys, so peers editing different notes both win.
+        let changes: Vec<(String, Option<String>)> = touched
+            .into_iter()
+            .map(|id| {
+                let json = perf
+                    .get(&id)
+                    .map(|g| serde_json::to_string(g).unwrap_or_default());
+                (id, json)
             })
             .collect();
         let on_now = on.unwrap_or(pat.performance.on);
         let pat_id = pat.id.clone();
         let label = format!("Set performance of \"{}\"", pat.name);
-        let value = json!({ "performed": performed.len(), "on": on_now });
+        let mut value = json!({ "performed": perf.len(), "on": on_now });
+        if let Some(v) = phrase_value {
+            value["phrase"] = v;
+            if timing_only(&project, &pat_id) {
+                value["warning"] = json!("this pattern plays on a sampler: only shift and gate are heard; scoop, fall and vibrato are stored but silent");
+            }
+        }
         self.commit(origin.clone(), &label, move |root| {
             let pm = pattern_map(root, &pat_id)?;
             if let Some(on) = on {
@@ -13899,6 +13935,24 @@ fn preset_id_list() -> String {
     ids.push("\"gm_000\" … \"gm_127\"".to_string());
     ids.push(format!("\"{GM_PERCUSSION_PRESET_ID}\""));
     ids.join(", ")
+}
+
+/// True when `pattern` plays on a sampler or slicer track, which follow
+/// performance timing only (shift, gate).
+fn timing_only(project: &Project, pattern: &str) -> bool {
+    project
+        .slots
+        .values()
+        .filter(|s| s.variants.iter().any(|v| v == pattern))
+        .filter_map(|s| project.tracks.iter().find(|t| t.id == s.track))
+        .any(|t| {
+            matches!(
+                t.kind,
+                TrackKind::Instrument {
+                    instrument: Instrument::Sampler { .. } | Instrument::Slicer { .. },
+                }
+            )
+        })
 }
 
 /// `get_context` size capping, in stages until it fits

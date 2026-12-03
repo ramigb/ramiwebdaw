@@ -692,7 +692,13 @@ pub enum Command {
     /// `on`: false = flat (A/B). GM/SoundFont, Synth/Osmium and Resynth
     /// follow all gestures. Samplers follow timing only. VST3 uses note
     /// expression or single-note MIDI controls if supported.
-    /// `hear` reads shifts as early/late. Undoable.
+    /// `hear` reads shifts as early/late. Undoable. `phrase`: many notes at once.
+    ///
+    /// `phrase`: gestures for many notes at once — `scoop`, `fall`,
+    /// `shift`, `vibrato`, `gate` — on `all`, `phrase_starts` or
+    /// `phrase_ends`. They merge into each note's gestures (a scoop keeps
+    /// a fall and vice versa); the reply lists the ids each one touched.
+    /// E.g. `"phrase":{"gestures":[{"type":"scoop"},{"type":"fall"},{"type":"shift","ms":18}]}`.
     ///
     /// Example: `{"cmd":"set_performance","args":{"pattern":"p3f9k1","notes":[{"id":"t1-3","gestures":{"bend":[[0,-80],[90,0]]}}]}}`
     SetPerformance {
@@ -704,6 +710,12 @@ pub enum Command {
         /// Omitted = unchanged.
         #[serde(default)]
         on: Option<bool>,
+        /// `{note_ids?,range?,gap?,gestures:[{type:scoop|fall,cents?,ms?}|{type:shift,ms}
+        /// |{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}]}`,
+        /// each with `target`?: all|phrase_starts|phrase_ends.
+        #[serde(default)]
+        #[schemars(with = "Option<serde_json::Value>")]
+        phrase: Option<PhraseGestures>,
     },
 
     /// Set a pattern's swing amount.
@@ -3889,6 +3901,85 @@ pub struct NewNote {
     pub detune: Option<f32>,
 }
 
+/// Phrase-level gestures for `set_performance`'s `phrase` arg; they
+/// expand into ordinary per-note gestures.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PhraseGestures {
+    /// Notes to act on; omitted = every note.
+    #[serde(default)]
+    pub note_ids: Option<Vec<String>>,
+    /// Only notes whose written start is in this pattern tick range.
+    #[serde(default)]
+    pub range: Option<TickRange>,
+    /// A rest of at least this many ticks starts a new phrase (default 480).
+    #[serde(default)]
+    pub gap: Option<u64>,
+    /// Applied in order (`gate` first, so `fall` lands on the new end).
+    pub gestures: Vec<PhraseGesture>,
+}
+
+/// One phrase gesture; `target` picks which selected notes it touches.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PhraseGesture {
+    /// Bend up into the note from `cents` (default −80) over `ms` (90).
+    /// Default target `phrase_starts`.
+    Scoop {
+        #[serde(default)]
+        cents: Option<f32>,
+        #[serde(default)]
+        ms: Option<f32>,
+        #[serde(default)]
+        target: Option<PhraseTarget>,
+    },
+    /// Bend off the note's end by `cents` (default −500) over `ms` (200).
+    /// Default target `phrase_ends`.
+    Fall {
+        #[serde(default)]
+        cents: Option<f32>,
+        #[serde(default)]
+        ms: Option<f32>,
+        #[serde(default)]
+        target: Option<PhraseTarget>,
+    },
+    /// Set `shift_ms`: + laid back, − pushed. Default target `all`.
+    Shift {
+        ms: f32,
+        #[serde(default)]
+        target: Option<PhraseTarget>,
+    },
+    /// Set vibrato (defaults 5.5 Hz, 20 cents, 150 ms delay). Default `all`.
+    Vibrato {
+        #[serde(default)]
+        rate_hz: Option<f32>,
+        #[serde(default)]
+        depth_cents: Option<f32>,
+        #[serde(default)]
+        delay_ms: Option<f32>,
+        #[serde(default)]
+        target: Option<PhraseTarget>,
+    },
+    /// Set `gate` (length × written). Default target `all`.
+    Gate {
+        value: f32,
+        #[serde(default)]
+        target: Option<PhraseTarget>,
+    },
+}
+
+/// Which selected notes a phrase gesture touches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PhraseTarget {
+    /// Every selected note.
+    All,
+    /// The first note (or chord) of each phrase.
+    PhraseStarts,
+    /// The last note (or chord) of each phrase.
+    PhraseEnds,
+}
+
 /// A note's gestures.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NoteGestures {
@@ -5221,6 +5312,7 @@ mod tests {
                     pattern: String::new(),
                     notes: vec![],
                     on: None,
+                    phrase: None,
                 },
                 "set_performance",
             ),
@@ -5787,6 +5879,7 @@ mod tests {
                 pattern: String::new(),
                 notes: vec![],
                 on: None,
+                phrase: None,
             },
             Command::AddPatternClip {
                 track: String::new(),

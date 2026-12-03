@@ -104,6 +104,7 @@ fn build(
                 pattern,
                 notes: performed,
                 on: Some(on),
+                phrase: None,
             },
             user(),
         )
@@ -270,6 +271,7 @@ fn a_note_shifted_past_its_neighbour_still_plays() {
                 }),
             }],
             on: None,
+            phrase: None,
         },
         user(),
     )

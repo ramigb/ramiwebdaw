@@ -618,6 +618,7 @@ fn get_context_drops_performance_before_notes() {
                 })
                 .collect(),
             on: None,
+            phrase: None,
         },
     )
     .unwrap();

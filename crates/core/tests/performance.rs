@@ -96,6 +96,7 @@ fn set(
             pattern: pat.into(),
             notes,
             on,
+            phrase: None,
         },
         user(),
     )
@@ -232,5 +233,177 @@ fn stored_gestures_are_untrusted() {
         m.warnings.iter().any(|w| w.contains(&ids[1])),
         "{:?}",
         m.warnings
+    );
+}
+
+/// Phrase gestures expand into per-note gestures: scoop on phrase starts,
+/// fall on phrase ends (chords included), shift on all; earlier gestures
+/// survive and one undo reverts the lot.
+#[test]
+fn phrase_gestures_expand_merge_and_undo() {
+    let mut core = Core::new();
+    core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
+        .unwrap();
+    let track = core
+        .dispatch(
+            Command::AddTrack {
+                kind: "instrument".into(),
+                instrument_preset: Some("gm_056".into()),
+                name: None,
+                index: None,
+            },
+            user(),
+        )
+        .unwrap()
+        .value["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let pat = core
+        .dispatch(
+            Command::CreatePattern {
+                track,
+                name: None,
+                length_ticks: None,
+            },
+            user(),
+        )
+        .unwrap()
+        .value["pattern_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Phrase 1: 0, 480. A 960-tick rest. Phrase 2: 1920, then a chord at 2400.
+    let notes = [
+        (0u64, 480u64),
+        (480, 480),
+        (1920, 480),
+        (2400, 960),
+        (2400, 960),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, &(start, len))| NewNote {
+        key: 60 + i as u64,
+        start,
+        len,
+        vel: None,
+        detune: None,
+    })
+    .collect();
+    let ids: Vec<String> = serde_json::from_value(
+        core.dispatch(
+            Command::AddNotes {
+                pattern: pat.clone(),
+                notes,
+            },
+            user(),
+        )
+        .unwrap()
+        .value["note_ids"]
+            .clone(),
+    )
+    .unwrap();
+    let vib = json!({ "vibrato": { "rate_hz": 6.0, "depth_cents": 30.0 } });
+    set(
+        &mut core,
+        &pat,
+        vec![serde_json::from_value(json!({ "id": ids[1], "gestures": vib })).unwrap()],
+        None,
+    );
+    let before = core.doc().materialize().project.patterns[&pat]
+        .performance
+        .clone();
+
+    let phrase = serde_json::from_value(json!({
+        "gestures": [{ "type": "scoop" }, { "type": "fall" }, { "type": "shift", "ms": 18 }]
+    }))
+    .unwrap();
+    let r = core
+        .dispatch(
+            Command::SetPerformance {
+                pattern: pat.clone(),
+                notes: vec![],
+                on: None,
+                phrase: Some(phrase),
+            },
+            user(),
+        )
+        .unwrap()
+        .value;
+    assert_eq!(r["phrase"]["phrases"], 2, "{r}");
+    assert_eq!(r["phrase"]["touched"]["scoop"], json!([ids[0], ids[2]]));
+    assert_eq!(
+        r["phrase"]["touched"]["fall"],
+        json!([ids[1], ids[3], ids[4]])
+    );
+    assert_eq!(r["phrase"]["touched"]["shift"].as_array().unwrap().len(), 5);
+    assert!(r.get("warning").is_none(), "GM follows bends: {r}");
+
+    let perf = core.doc().materialize().project.patterns[&pat]
+        .performance
+        .clone();
+    let g1 = &perf.notes[&ids[1]];
+    assert_eq!(
+        g1.vibrato.map(|v| v.depth_cents),
+        Some(30.0),
+        "kept vibrato"
+    );
+    assert_eq!(g1.shift_ms, 18.0);
+    // 960 ticks at 120 BPM = 500 ms: fall from 300 ms down 500 cents.
+    assert_eq!(
+        perf.notes[&ids[3]].bend,
+        vec![[300.0, 0.0], [500.0, -500.0]]
+    );
+    assert_eq!(perf.notes[&ids[0]].bend, vec![[0.0, -80.0], [90.0, 0.0]]);
+
+    core.dispatch(Command::Undo {}, user()).unwrap();
+    let undone = core.doc().materialize().project.patterns[&pat]
+        .performance
+        .clone();
+    assert_eq!(undone, before, "one undo reverts the whole phrase call");
+
+    let mut err = |phrase: serde_json::Value| {
+        core.dispatch(
+            Command::SetPerformance {
+                pattern: pat.clone(),
+                notes: vec![],
+                on: None,
+                phrase: Some(serde_json::from_value(phrase).unwrap()),
+            },
+            user(),
+        )
+        .unwrap_err()
+        .to_string()
+    };
+    let e = err(json!({ "note_ids": ["nope"], "gestures": [{ "type": "scoop" }] }));
+    assert!(e.contains("Valid ids") && e.contains(&ids[0]), "{e}");
+    let e =
+        err(json!({ "range": { "start": 3000, "end": 3800 }, "gestures": [{ "type": "fall" }] }));
+    assert!(e.contains("0, 480, 1920, 2400"), "{e}");
+    let e = err(json!({ "gestures": [{ "type": "shift", "ms": 5000 }] }));
+    assert!(e.contains("±2000"), "{e}");
+}
+
+#[test]
+fn phrase_on_a_sampler_warns_bends_are_silent() {
+    let (mut core, pat, _) = setup();
+    let r = core
+        .dispatch(
+            Command::SetPerformance {
+                pattern: pat,
+                notes: vec![],
+                on: None,
+                phrase: Some(
+                    serde_json::from_value(json!({ "gestures": [{ "type": "fall" }] })).unwrap(),
+                ),
+            },
+            user(),
+        )
+        .unwrap()
+        .value;
+    assert!(
+        r["warning"].as_str().is_some_and(|w| w.contains("sampler")),
+        "{r}"
     );
 }
