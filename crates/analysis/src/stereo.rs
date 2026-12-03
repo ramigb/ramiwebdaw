@@ -300,6 +300,18 @@ pub fn analyze_stereo(lr: &[f32], rate: u32) -> StereoReport {
 /// Analyze clipping, DC offset, and sample-level clicks/discontinuities on
 /// interleaved stereo `lr`.
 pub fn analyze_artifacts(lr: &[f32], rate: u32) -> ArtifactReport {
+    analyze_artifacts_except(lr, rate, &[])
+}
+
+/// A drum hit's own attack: a click that starts within this window of a
+/// known hit onset is the sample's designed transient, not an artifact.
+const ATTACK_BEFORE_SEC: f64 = 0.001;
+const ATTACK_AFTER_SEC: f64 = 0.003;
+
+/// [`analyze_artifacts`], but clicks at `attacks_sec` (drum-hit onsets,
+/// seconds into `lr`, any order) are not counted: a kick that starts at
+/// full level is a hit, not a glitch.
+pub fn analyze_artifacts_except(lr: &[f32], rate: u32, attacks_sec: &[f64]) -> ArtifactReport {
     let n_frames = lr.len() / 2;
     if rate == 0 || n_frames == 0 {
         return empty_artifact_report();
@@ -314,7 +326,7 @@ pub fn analyze_artifacts(lr: &[f32], rate: u32) -> ArtifactReport {
 
     let clipping = analyze_clipping(&left, &right, lr);
     let dc_offset = analyze_dc_offset(&left, &right);
-    let clicks = analyze_clicks(&left, &right, rate);
+    let clicks = analyze_clicks(&left, &right, rate, attacks_sec);
 
     ArtifactReport {
         clipping,
@@ -465,9 +477,14 @@ fn analyze_dc_offset(left: &[f64], right: &[f64]) -> DcOffsetReport {
 /// 3rd-order finite-difference impulsive click detector with ±40 ms
 /// 3rd-largest 1 ms block-peak background rejection (immune to periodic
 /// sawtooths and sustained drum/hi-hat transients).
-fn analyze_clicks(left: &[f64], right: &[f64], rate: u32) -> ClicksReport {
+fn analyze_clicks(left: &[f64], right: &[f64], rate: u32, attacks_sec: &[f64]) -> ClicksReport {
     let mut raw = detect_channel_clicks(left, rate, "L");
     raw.extend(detect_channel_clicks(right, rate, "R"));
+    raw.retain(|ev| {
+        !attacks_sec
+            .iter()
+            .any(|&a| (a - ATTACK_BEFORE_SEC..=a + ATTACK_AFTER_SEC).contains(&ev.time_sec))
+    });
     if raw.is_empty() {
         return ClicksReport {
             count: 0,

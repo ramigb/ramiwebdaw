@@ -4,6 +4,7 @@
 //! - T1c: intentional 50% swing control (not flagged as timing error)
 //! - Cross-track flam detection (kick vs late 808 bass)
 //! - History `moment` hearing without touching the live document
+//! - A kit kick's own attack is not a click (swung + shifted)
 
 use rdaw_core::Core;
 use rdaw_headless::dispatch::{Dispatcher, OriginKind};
@@ -1385,4 +1386,39 @@ fn hear_refuses_spans_over_the_memory_budget_with_a_range_that_fits() {
         .expect_err("590 s with every track and return tapped must not fit");
     assert_eq!(err.code, "invalid_args");
     assert!(err.message.contains("fits"), "{}", err.message);
+}
+
+/// The starter kick starts at full level by design. Its attack, on a swung
+/// 16th and shifted early by the performance layer, is a hit, not a click.
+#[test]
+fn hear_kit_attack_is_not_a_click() {
+    let core = Core::new();
+    let pat_id = core.project().patterns.keys().next().unwrap().clone();
+    let mut d = Dispatcher::new(core, None, OriginKind::User);
+    call(
+        &mut d,
+        "set_swing",
+        json!({ "pattern": pat_id, "amount": 0.5 }),
+    );
+    let added = call(
+        &mut d,
+        "add_notes",
+        json!({ "pattern": pat_id, "notes": [
+            { "key": 36, "start": 0, "len": 240 },
+            { "key": 36, "start": 1200, "len": 240 },
+            { "key": 36, "start": 1920, "len": 240 },
+        ] }),
+    );
+    let swung_kick = added["note_ids"][1].as_str().expect("note_ids").to_string();
+    call(
+        &mut d,
+        "set_performance",
+        json!({ "pattern": pat_id, "notes": [{ "id": swung_kick, "gestures": { "shift_ms": -20 } }] }),
+    );
+    let heard = call(&mut d, "hear", json!({}));
+    let clicks = &heard["artifacts"]["clicks"];
+    assert_eq!(
+        clicks["count"], 0,
+        "kick attacks reported as clicks: {clicks}"
+    );
 }
