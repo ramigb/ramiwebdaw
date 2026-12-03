@@ -97,6 +97,7 @@ fn perform_all(core: &mut Core, pattern: &str, ids: &serde_json::Value) {
             pattern: pattern.into(),
             notes,
             on: None,
+            phrase: None,
         },
         user(),
     )

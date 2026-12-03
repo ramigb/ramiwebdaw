@@ -148,6 +148,7 @@ fn render_app(score: &Value, out_path: &str, flat: bool, body: Option<rdaw_core:
             pattern,
             notes: gestures,
             on: Some(!flat),
+            phrase: None,
         },
     );
     call(

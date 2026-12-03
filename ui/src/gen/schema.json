@@ -1507,7 +1507,7 @@
         "type": "object"
       },
       {
-        "description": "Play notes like a musician: per-note gestures over the unchanged\nwritten notes. `notes`: `[{id, gestures|null}]` (null clears).\n`on`: false = flat (A/B). GM/SoundFont, Synth/Osmium and Resynth\nfollow all gestures. Samplers follow timing only. VST3 uses note\nexpression or single-note MIDI controls if supported.\n`hear` reads shifts as early/late. Undoable.\n\nExample: `{\"cmd\":\"set_performance\",\"args\":{\"pattern\":\"p3f9k1\",\"notes\":[{\"id\":\"t1-3\",\"gestures\":{\"bend\":[[0,-80],[90,0]]}}]}}`",
+        "description": "Play notes like a musician: per-note gestures over the unchanged\nwritten notes. `notes`: `[{id, gestures|null}]` (null clears).\n`on`: false = flat (A/B). GM/SoundFont, Synth/Osmium and Resynth\nfollow all gestures. Samplers follow timing only. VST3 uses note\nexpression or single-note MIDI controls if supported.\n`hear` reads shifts as early/late. Undoable. `phrase`: many notes at once.\n\n`phrase`: gestures for many notes at once — `scoop`, `fall`,\n`shift`, `vibrato`, `gate` — on `all`, `phrase_starts` or\n`phrase_ends`. They merge into each note's gestures (a scoop keeps\na fall and vice versa; on very short notes the later one wins); the\nreply lists the ids each one touched.\nE.g. `\"phrase\":{\"gestures\":[{\"type\":\"scoop\"},{\"type\":\"fall\"},{\"type\":\"shift\",\"ms\":18}]}`.\n\nExample: `{\"cmd\":\"set_performance\",\"args\":{\"pattern\":\"p3f9k1\",\"notes\":[{\"id\":\"t1-3\",\"gestures\":{\"bend\":[[0,-80],[90,0]]}}]}}`",
         "properties": {
           "args": {
             "properties": {
@@ -1530,6 +1530,10 @@
               "pattern": {
                 "description": "Id of an existing pattern.",
                 "type": "string"
+              },
+              "phrase": {
+                "default": null,
+                "description": "`{note_ids?,range?,gap?,gestures:[{type:scoop|fall,cents?,ms?}|{type:shift,ms}\n|{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}]}`,\neach with `target`?: all|phrase_starts|phrase_ends."
               }
             },
             "required": [
@@ -5903,7 +5907,7 @@
     "description": "A read of project state, run via [`Core::query`](crate::Core::query).\n\nQueries never mutate the document and are never undoable.\nWire format: `{\"query\":\"<snake_case name>\",\"args\":{...}}`.",
     "oneOf": [
       {
-        "description": "Compact snapshot of the current state, auto-included in every\nagent turn (size-capped by default — safe to call often).\n\nReturns `{project:{name,tempo_bpm,key:{root,scale},schema_version,\nsections,tracks,patterns,slots,loop_region,metronome,audio},\nview:{view,target,range,selection}, can_undo, can_redo,\nproject_path, open_tx_label, open_tx_owner, warnings}`.\n`open_tx_label`/`open_tx_owner` describe an open `begin_tx`\ngroup — the label and the kind of origin that opened it\n(`\"user\"`/`\"agent\"`, never a peer id) — or null when none is.\n`project.audio` lists\nimported files as `{id,name,hash,sample_rate,channels,frames,\nseconds}` — metadata only, never a source path. Chat is never\nincluded — read it with `get_chat`.\n\n`full`: default false caps the serialized result at ~8000\ncharacters for per-turn injection. When it would exceed that,\neach pattern's `notes` array becomes `note_count` and\n`truncated`/`hint` flag it (read one back with `get_pattern`);\nwhen still over, tracks and slots shrink to ids + names.\n`full: true` returns everything except chat — the UI mirror\npasses it.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
+        "description": "Compact snapshot of the current state, auto-included in every\nagent turn (size-capped by default — safe to call often).\n\nReturns `{project:{name,tempo_bpm,key:{root,scale},schema_version,\nsections,tracks,patterns,slots,loop_region,metronome,audio},\nview:{view,target,range,selection}, can_undo, can_redo,\nproject_path, open_tx_label, open_tx_owner, warnings}`.\n`open_tx_label`/`open_tx_owner` describe an open `begin_tx`\ngroup — the label and the kind of origin that opened it\n(`\"user\"`/`\"agent\"`, never a peer id) — or null when none is.\n`project.audio` lists\nimported files as `{id,name,hash,sample_rate,channels,frames,\nseconds}` — metadata only, never a source path. Chat is never\nincluded — read it with `get_chat`.\n\n`full`: default false caps the serialized result at ~8000\ncharacters for per-turn injection. When it would exceed that,\neach pattern's `performance` becomes `{on, performed}` (gesture\ncount); if still over, its `notes` become `note_count`; then\ntracks and slots shrink to ids + names. `truncated`/`hint` flag\nit (read a pattern back with `get_pattern`).\n`full: true` returns everything except chat — the UI mirror\npasses it.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
         "properties": {
           "args": {
             "properties": {

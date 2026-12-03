@@ -1967,7 +1967,8 @@ impl Dispatcher {
     ) -> Result<DispatchOk, CoreError> {
         let _h = crate::net::d_hold_at(self.hold_key(), format!("call:{name}"));
         let i = self.lookup(name)?;
-        let ok = self.run(i, args, origin)?;
+        let mut ok = self.run(i, args, origin)?;
+        tidy_f32_noise(&mut ok.value);
         self.net.update_presence(&self.core);
         self.net.sync_media_dir(self.core.media_dir());
         self.net.notify_changed(ok.changed);
@@ -2011,7 +2012,8 @@ impl Dispatcher {
                 format!("'{name}' is a {kind}: send {{\"{want}\":\"{name}\",\"args\":{{...}}}}"),
             ));
         }
-        let ok = self.run(i, args, origin.unwrap_or(self.origin))?;
+        let mut ok = self.run(i, args, origin.unwrap_or(self.origin))?;
+        tidy_f32_noise(&mut ok.value);
         self.net.update_presence(&self.core);
         self.net.sync_media_dir(self.core.media_dir());
         self.net.notify_changed(ok.changed);
@@ -5393,8 +5395,47 @@ fn tempo_warning(source_bpm: f64, project_bpm: f64) -> Option<String> {
     })
 }
 
+/// Gesture values are f32 and widen to f64 on the way to JSON, so a gate
+/// of 0.8 reads 0.800000011920929. Print such numbers as the f32 they are.
+fn tidy_f32_noise(v: &mut Value) {
+    match v {
+        Value::Number(n) if n.is_f64() => {
+            let f = n.as_f64().unwrap_or(f64::NAN);
+            let s = f as f32;
+            if f64::from(s) == f {
+                if let Some(t) = s
+                    .to_string()
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(serde_json::Number::from_f64)
+                {
+                    *n = t;
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(tidy_f32_noise),
+        Value::Object(o) => o.values_mut().for_each(tidy_f32_noise),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn f32_noise_is_tidied_and_real_f64s_kept() {
+        let mut v = serde_json::json!({
+            "gate": f64::from(0.8_f32),
+            "curve": [[0.0, f64::from(0.3_f32)]],
+            "bpm": 107.123_456_789,
+            "n": 3,
+        });
+        super::tidy_f32_noise(&mut v);
+        assert_eq!(
+            v.to_string(),
+            r#"{"bpm":107.123456789,"curve":[[0.0,0.3]],"gate":0.8,"n":3}"#
+        );
+    }
+
     #[test]
     fn tempo_warning_flags_a_real_mismatch_only() {
         assert!(super::tempo_warning(107.5, 90.0).is_some());

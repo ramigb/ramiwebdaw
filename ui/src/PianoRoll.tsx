@@ -1126,6 +1126,26 @@ export default function PianoRoll(props: {
     );
   };
 
+  // Phrase gestures on the selected notes (or the whole pattern): the core
+  // splits phrases at rests and writes ordinary per-note gestures.
+  const performPhrase = (gestures: Record<string, unknown>[]) => {
+    const pid = patternId();
+    if (pid === undefined) return;
+    const ids = [...selected()];
+    run(
+      {
+        cmd: "set_performance",
+        args: { pattern: pid, phrase: ids.length > 0 ? { note_ids: ids, gestures } : { gestures } },
+      },
+      (r) => {
+        if ((r.value as { warning?: string } | null)?.warning)
+          setError({
+            text: "This track plays samples, so only timing (Lay back, Push) changes its sound. Scoops and falls are saved but silent here.",
+          });
+      },
+    );
+  };
+
   const clearSelectedPerformance = () => {
     const n = perfNote();
     if (n !== null) commitPerformance(n.id, null);
@@ -2941,6 +2961,27 @@ export default function PianoRoll(props: {
                 >
                   Clear
                 </button>
+                <span class="piano-value">Phrase</span>
+                <For
+                  each={[
+                    ["scoop", "Scoop in", "Bend up into the first note of each phrase", { type: "scoop" }],
+                    ["fall", "Fall off", "Drop the pitch off the last note of each phrase", { type: "fall" }],
+                    ["layback", "Lay back", "Play every note 20 ms behind the beat", { type: "shift", ms: 20 }],
+                    ["push", "Push", "Play every note 15 ms ahead of the beat", { type: "shift", ms: -15 }],
+                  ] as const}
+                >
+                  {([key, label, what, gesture]) => (
+                    <button
+                      type="button"
+                      data-testid={`piano-phrase-${key}`}
+                      disabled={readOnly() || notes().length === 0}
+                      title={`${what} — on the selected notes, or the whole pattern when none are selected (one undo step).`}
+                      onClick={() => performPhrase([gesture])}
+                    >
+                      {label}
+                    </button>
+                  )}
+                </For>
               </span>
               <div
                 ref={(el) => {

@@ -453,6 +453,14 @@ export type Command =
          * Id of an existing pattern.
          */
         pattern: string;
+        /**
+         * `{note_ids?,range?,gap?,gestures:[{type:scoop|fall,cents?,ms?}|{type:shift,ms}
+         * |{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}]}`,
+         * each with `target`?: all|phrase_starts|phrase_ends.
+         */
+        phrase?: {
+          [k: string]: unknown;
+        };
         [k: string]: unknown;
       };
       cmd: "set_performance";
