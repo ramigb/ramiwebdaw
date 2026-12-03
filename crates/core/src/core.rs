@@ -13903,7 +13903,7 @@ fn preset_id_list() -> String {
 
 /// `get_context` size capping: when the serialized context exceeds
 /// [`CONTEXT_MAX_CHARS`], each pattern's `notes` array is replaced by
-/// `note_count` and `truncated`/`hint` are set; when still over, tracks
+/// `note_count`, its performance by `{on, performed}` (a count), and `truncated`/`hint` are set; when still over, tracks
 /// and slots shrink to ids + names (`get_pattern`/`get_track`/`get_slot`
 /// read the full entities back).
 fn cap_context(value: &mut Value) {
@@ -13922,6 +13922,14 @@ fn cap_context(value: &mut Value) {
                     .map_or(0, Vec::len);
                 let _ = obj.remove("notes");
                 obj.insert("note_count".to_string(), json!(count));
+                // Gestures are keyed by note id: useless without the notes.
+                if let Some(perf) = obj.get_mut("performance") {
+                    let performed = perf
+                        .get("notes")
+                        .and_then(Value::as_object)
+                        .map_or(0, serde_json::Map::len);
+                    *perf = json!({ "on": perf["on"], "performed": performed });
+                }
             }
         }
     }
@@ -13929,7 +13937,7 @@ fn cap_context(value: &mut Value) {
         obj.insert("truncated".to_string(), json!(true));
         obj.insert(
             "hint".to_string(),
-            json!("pattern notes omitted; read one with get_pattern"),
+            json!("pattern notes and performance gestures omitted; read one with get_pattern"),
         );
     }
     if context_len(value) <= CONTEXT_MAX_CHARS {

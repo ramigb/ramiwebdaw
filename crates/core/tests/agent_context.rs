@@ -534,13 +534,18 @@ fn get_context_truncates_notes_by_default() {
     assert_eq!(ctx["truncated"], json!(true));
     assert_eq!(
         ctx["hint"],
-        json!("pattern notes omitted; read one with get_pattern")
+        json!("pattern notes and performance gestures omitted; read one with get_pattern")
     );
     let patterns = ctx["project"]["patterns"].as_object().unwrap();
     for pid in &pids {
         let p = &patterns[pid];
         assert!(!p.as_object().unwrap().contains_key("notes"), "{pid}");
         assert_eq!(p["note_count"], json!(64), "{pid}");
+        assert_eq!(
+            p["performance"],
+            json!({ "on": true, "performed": 0 }),
+            "{pid}"
+        );
     }
     let len = serde_json::to_string(&ctx).unwrap().len();
     assert!(len < 8000, "truncated context still too big: {len}");
