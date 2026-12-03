@@ -1,6 +1,6 @@
 # The player: performance as a layer over the notes
 
-**Status:** phase 1 merged; phase 2 (Synth/Osmium, Resynth) built on branch `claude/player-2`; VST3 gestures built on branch `codex/player-plugins` (phase 2b). Outside the `docs/milestones.md` order, at Rami's request. Rami + Claude, 2026-12-01.
+**Status:** phases 1, 2 and 2b merged; hand editing in the piano roll merged; the blind listening page is live (`site/thin-air/`). Phase 3 slurs built on branch `claude/player-3`. Outside the `docs/milestones.md` order.
 Why: `docs/ideas/instrument-from-thin-air.md` (3/3 blind wins for agent-played vs flat GM).
 
 ## Idea in one line
@@ -17,7 +17,8 @@ hear the plain notes again (the A/B switch).
   - `bend`: up to 32 `[ms, cents]` points, ms 0..12000, cents −2400..2400, piecewise linear, holds the last value.
   - `vibrato`: `{delay_ms, ramp_ms, rate_hz 0.5–12, depth_cents 0–200, rate_end_hz?}`.
   - `expr`: up to 32 `[ms, 0–1]` points (loudness inside the note, like CC11 / bow pressure / breath).
-  - later: `slur` (no new attack; needs phrase rendering, phase 3).
+  - `slur`: no new attack; joined into the note before at compile time (one sounding note whose bend steps to each
+    pitch). One-note lines only, rest ≤ a 16th; kits and samplers ignore it.
 - Stored as `perf_on` + a `perf` map (note id → JSON string) inside the pattern's map: last writer wins per note.
 
 ## Commands (parity: UI, agent and MCP get the same thing)

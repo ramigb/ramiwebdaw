@@ -82,6 +82,7 @@ fn scoop() -> NotePerformance {
             rate_end_hz: None,
         }),
         expr: vec![[0.0, 0.6], [500.0, 1.0]],
+        slur: false,
     }
 }
 
@@ -425,4 +426,65 @@ fn phrase_on_a_sampler_warns_bends_are_silent() {
         r["warning"].as_str().is_some_and(|w| w.contains("sampler")),
         "{r}"
     );
+}
+
+/// `slur` skips each phrase's first note; `slurs` joins a one-note line
+/// into its head (bend steps to each pitch) and leaves chords alone.
+#[test]
+fn slurs_join_a_line_but_not_a_chord() {
+    use rdaw_core::phrase::{slurs, Slurred};
+    let (mut core, pat, ids) = setup();
+    let r = core
+        .dispatch(
+            Command::SetPerformance {
+                pattern: pat.clone(),
+                notes: vec![],
+                on: Some(true),
+                phrase: Some(
+                    serde_json::from_value(json!({"gestures":[{"type":"slur"}]})).unwrap(),
+                ),
+            },
+            user(),
+        )
+        .unwrap()
+        .value;
+    assert_eq!(
+        r["phrase"]["touched"]["slur"],
+        json!([ids[1], ids[2]]),
+        "{r}"
+    );
+    let p = core.doc().materialize().project.patterns[&pat].clone();
+    let m = slurs(&p, 0.5);
+    assert_eq!(m.get(&ids[1]), Some(&Slurred::Absorbed));
+    assert_eq!(m.get(&ids[2]), Some(&Slurred::Absorbed));
+    let Some(Slurred::Head { len, perf }) = m.get(&ids[0]) else {
+        panic!("head missing: {m:?}");
+    };
+    assert_eq!(*len, 2880);
+    assert!(
+        perf.bend.contains(&[480.0, 100.0]) && perf.bend.contains(&[960.0, 200.0]),
+        "{:?}",
+        perf.bend
+    );
+
+    let mut flat = p.clone();
+    flat.performance.on = false;
+    assert!(slurs(&flat, 0.5).is_empty(), "performance off: no slurs");
+
+    core.dispatch(
+        Command::AddNotes {
+            pattern: pat.clone(),
+            notes: vec![NewNote {
+                key: 64,
+                start: 960,
+                len: 960,
+                vel: None,
+                detune: None,
+            }],
+        },
+        user(),
+    )
+    .unwrap();
+    let chord = core.doc().materialize().project.patterns[&pat].clone();
+    assert!(slurs(&chord, 0.5).is_empty(), "a chord breaks the line");
 }

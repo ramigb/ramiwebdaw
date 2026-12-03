@@ -291,6 +291,7 @@ const normalizePerformance = (p: NotePerformance): NotePerformance => {
       ]),
     );
   }
+  if (p.slur === true) out.slur = true;
   return out;
 };
 
@@ -302,6 +303,7 @@ const stablePerformance = (p: NotePerformance | null | undefined) => {
     bend: q.bend ?? [],
     vibrato: q.vibrato ?? null,
     expr: q.expr ?? [],
+    slur: q.slur ?? false,
   });
 };
 
@@ -1140,7 +1142,7 @@ export default function PianoRoll(props: {
       (r) => {
         if ((r.value as { warning?: string } | null)?.warning)
           setError({
-            text: "This track plays samples, so only timing (Lay back, Push) changes its sound. Scoops and falls are saved but silent here.",
+            text: "This track plays samples, so only timing (Lay back, Push) changes its sound. Scoops, falls and slurs are saved but silent here.",
           });
       },
     );
@@ -2968,6 +2970,7 @@ export default function PianoRoll(props: {
                     ["fall", "Fall off", "Drop the pitch off the last note of each phrase", { type: "fall" }],
                     ["layback", "Lay back", "Play every note 20 ms behind the beat", { type: "shift", ms: 20 }],
                     ["push", "Push", "Play every note 15 ms ahead of the beat", { type: "shift", ms: -15 }],
+                    ["slur", "Slur", "Join the notes of each phrase: one breath, no new attack", { type: "slur" }],
                   ] as const}
                 >
                   {([key, label, what, gesture]) => (

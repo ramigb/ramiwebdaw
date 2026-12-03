@@ -11,6 +11,7 @@ import {
 // lane the user clicks "Fall off" and "Lay back": the last note of each
 // phrase now drops off and every note sits behind the beat, without
 // drawing a single curve. One Ctrl+Z takes the lay-back away again.
+// "Slur" then joins each phrase into one breath.
 
 test.afterEach(async ({ page }) => cleanup(page));
 
@@ -44,7 +45,7 @@ test("phrase buttons perform a whole melody at once", async ({ page }) => {
       })) as {
         pattern: {
           performance: {
-            notes: Record<string, { shift_ms?: number; bend?: number[][] }>;
+            notes: Record<string, { shift_ms?: number; bend?: number[][]; slur?: boolean }>;
           };
         };
       }
@@ -84,13 +85,27 @@ test("phrase buttons perform a whole melody at once", async ({ page }) => {
     ([x, y]) => document.elementFromPoint(x, y)?.getAttribute("data-testid"),
     [pbox.x + pbox.width / 2, pbox.y + pbox.height / 2],
   );
+  const slurBox = (await page.getByTestId("piano-phrase-slur").boundingBox())!;
+  const slurHit = await page.evaluate(
+    ([x, y]) => document.elementFromPoint(x, y)?.getAttribute("data-testid"),
+    [slurBox.x + slurBox.width / 2, slurBox.y + slurBox.height / 2],
+  );
   await shot(page, "performance-phrase-buttons-agent-open");
   expect(pushHit).toBe("piano-phrase-push");
+  expect(slurHit).toBe("piano-phrase-slur");
   await page.getByTestId("agent-buddy").click();
 
   await page.keyboard.press("Control+z");
   await expect
     .poll(async () => (await perf())[added.note_ids[0]]?.shift_ms)
     .toBeUndefined();
+
+  // Slur joins each phrase's notes; a phrase's first note keeps its attack.
+  await page.getByTestId("piano-phrase-slur").click();
+  await expect
+    .poll(async () => (await perf())[added.note_ids[1]]?.slur)
+    .toBe(true);
+  expect((await perf())[added.note_ids[3]]?.slur).toBe(true);
+  expect((await perf())[added.note_ids[0]]?.slur).toBeUndefined();
   await expectNoRawError(page);
 });

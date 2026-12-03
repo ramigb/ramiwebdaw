@@ -695,7 +695,8 @@ pub enum Command {
     /// `hear` reads shifts as early/late. Undoable. `phrase`: many notes at once.
     ///
     /// `phrase`: gestures for many notes at once — `scoop`, `fall`,
-    /// `shift`, `vibrato`, `gate` — on `all`, `phrase_starts` or
+    /// `shift`, `vibrato`, `gate`, `slur` (legato: no new attack, the
+    /// previous note bends into this one; not on samplers or chords) — on `all`, `phrase_starts` or
     /// `phrase_ends`. They merge into each note's gestures (a scoop keeps
     /// a fall and vice versa; on very short notes the later one wins); the
     /// reply lists the ids each one touched.
@@ -712,7 +713,7 @@ pub enum Command {
         #[serde(default)]
         on: Option<bool>,
         /// `{note_ids?,range?,gap?,gestures:[{type:scoop|fall,cents?,ms?}|{type:shift,ms}
-        /// |{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}]}`,
+        /// |{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}|{type:slur,on?}]}`,
         /// each with `target`?: all|phrase_starts|phrase_ends.
         #[serde(default)]
         #[schemars(with = "Option<serde_json::Value>")]
@@ -3964,6 +3965,14 @@ pub enum PhraseGesture {
     /// Set `gate` (length × written). Default target `all`.
     Gate {
         value: f32,
+        #[serde(default)]
+        target: Option<PhraseTarget>,
+    },
+    /// Set `slur` (legato, no new attack; `on` false removes it). Default
+    /// target `all`; a phrase's first note is never slurred.
+    Slur {
+        #[serde(default)]
+        on: Option<bool>,
         #[serde(default)]
         target: Option<PhraseTarget>,
     },
