@@ -3978,10 +3978,10 @@ pub enum Query {
     ///
     /// `full`: default false caps the serialized result at ~8000
     /// characters for per-turn injection. When it would exceed that,
-    /// each pattern's `notes` array becomes `note_count`, its
-    /// `performance` becomes `{on, performed}` (gesture count), and
-    /// `truncated`/`hint` flag it (read one back with `get_pattern`);
-    /// when still over, tracks and slots shrink to ids + names.
+    /// each pattern's `performance` becomes `{on, performed}` (gesture
+    /// count); if still over, its `notes` become `note_count`; then
+    /// tracks and slots shrink to ids + names. `truncated`/`hint` flag
+    /// it (read a pattern back with `get_pattern`).
     /// `full: true` returns everything except chat — the UI mirror
     /// passes it.
     ///

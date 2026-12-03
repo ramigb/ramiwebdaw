@@ -13901,45 +13901,44 @@ fn preset_id_list() -> String {
     ids.join(", ")
 }
 
-/// `get_context` size capping: when the serialized context exceeds
-/// [`CONTEXT_MAX_CHARS`], each pattern's `notes` array is replaced by
-/// `note_count`, its performance by `{on, performed}` (a count), and `truncated`/`hint` are set; when still over, tracks
-/// and slots shrink to ids + names (`get_pattern`/`get_track`/`get_slot`
+/// `get_context` size capping, in stages until it fits
+/// [`CONTEXT_MAX_CHARS`]: each pattern's `performance` becomes
+/// `{on, performed}` (a gesture count); then its `notes` become
+/// `note_count`; then tracks and slots shrink to ids + names. Each stage
+/// sets `truncated` and a `hint` (`get_pattern`/`get_track`/`get_slot`
 /// read the full entities back).
 fn cap_context(value: &mut Value) {
     if context_len(value) <= CONTEXT_MAX_CHARS {
         return;
     }
-    if let Some(patterns) = value
-        .pointer_mut("/project/patterns")
-        .and_then(Value::as_object_mut)
-    {
-        for p in patterns.values_mut() {
-            if let Some(obj) = p.as_object_mut() {
-                let count = obj
-                    .get("notes")
-                    .and_then(Value::as_array)
-                    .map_or(0, Vec::len);
-                let _ = obj.remove("notes");
-                obj.insert("note_count".to_string(), json!(count));
-                // Gestures are keyed by note id: useless without the notes.
-                if let Some(perf) = obj.get_mut("performance") {
-                    let performed = perf
-                        .get("notes")
-                        .and_then(Value::as_object)
-                        .map_or(0, serde_json::Map::len);
-                    *perf = json!({ "on": perf["on"], "performed": performed });
-                }
-            }
+    for_each_pattern(value, |obj| {
+        if let Some(perf) = obj.get_mut("performance") {
+            let performed = perf
+                .get("notes")
+                .and_then(Value::as_object)
+                .map_or(0, serde_json::Map::len);
+            *perf = json!({ "on": perf["on"], "performed": performed });
         }
+    });
+    flag_truncated(
+        value,
+        "performance gestures omitted; read a pattern with get_pattern",
+    );
+    if context_len(value) <= CONTEXT_MAX_CHARS {
+        return;
     }
-    if let Some(obj) = value.as_object_mut() {
-        obj.insert("truncated".to_string(), json!(true));
-        obj.insert(
-            "hint".to_string(),
-            json!("pattern notes and performance gestures omitted; read one with get_pattern"),
-        );
-    }
+    for_each_pattern(value, |obj| {
+        let count = obj
+            .get("notes")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let _ = obj.remove("notes");
+        obj.insert("note_count".to_string(), json!(count));
+    });
+    flag_truncated(
+        value,
+        "pattern notes and performance gestures omitted; read one with get_pattern",
+    );
     if context_len(value) <= CONTEXT_MAX_CHARS {
         return;
     }
@@ -13958,6 +13957,25 @@ fn cap_context(value: &mut Value) {
         for s in slots.values_mut() {
             *s = json!({ "id": s["id"], "track": s["track"] });
         }
+    }
+}
+
+fn for_each_pattern(value: &mut Value, mut f: impl FnMut(&mut serde_json::Map<String, Value>)) {
+    if let Some(patterns) = value
+        .pointer_mut("/project/patterns")
+        .and_then(Value::as_object_mut)
+    {
+        patterns
+            .values_mut()
+            .filter_map(Value::as_object_mut)
+            .for_each(&mut f);
+    }
+}
+
+fn flag_truncated(value: &mut Value, hint: &str) {
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("truncated".to_string(), json!(true));
+        obj.insert("hint".to_string(), json!(hint));
     }
 }
 

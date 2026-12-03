@@ -562,3 +562,78 @@ fn get_context_truncates_notes_by_default() {
         .sum();
     assert_eq!(total, 16 * 64);
 }
+
+#[test]
+fn get_context_drops_performance_before_notes() {
+    let mut core = Core::new();
+    let tid = track_id(&core);
+    let pid = dispatch(
+        &mut core,
+        Command::CreatePattern {
+            track: tid,
+            name: None,
+            length_ticks: None,
+        },
+    )
+    .unwrap()
+    .value["pattern_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ids: Vec<String> = serde_json::from_value(
+        dispatch(
+            &mut core,
+            Command::AddNotes {
+                pattern: pid.clone(),
+                notes: (0..32)
+                    .map(|i| rdaw_core::NewNote {
+                        key: 60,
+                        start: i * 120,
+                        len: 120,
+                        vel: None,
+                        detune: None,
+                    })
+                    .collect(),
+            },
+        )
+        .unwrap()
+        .value["note_ids"]
+            .clone(),
+    )
+    .unwrap();
+    let gestures = json!({
+        "shift_ms": 12.5, "gate": 0.8,
+        "bend": [[0, -80], [40, -30], [90, 0], [400, 0], [600, -200]],
+        "expr": [[0, 0.3], [150, 0.9], [500, 0.6]],
+        "vibrato": { "delay_ms": 200, "rate_hz": 5.5, "depth_cents": 20 },
+    });
+    dispatch(
+        &mut core,
+        Command::SetPerformance {
+            pattern: pid.clone(),
+            notes: ids
+                .iter()
+                .map(|id| {
+                    serde_json::from_value(json!({ "id": id, "gestures": gestures })).unwrap()
+                })
+                .collect(),
+            on: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        serde_json::to_string(&context(&core, Some(true)))
+            .unwrap()
+            .len()
+            > 8000
+    );
+
+    let ctx = context(&core, None);
+    assert_eq!(
+        ctx["hint"],
+        json!("performance gestures omitted; read a pattern with get_pattern")
+    );
+    let p = &ctx["project"]["patterns"][&pid];
+    assert_eq!(p["notes"].as_array().map(Vec::len), Some(32), "notes kept");
+    assert_eq!(p["performance"], json!({ "on": true, "performed": 32 }));
+}
