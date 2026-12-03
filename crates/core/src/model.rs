@@ -1111,8 +1111,7 @@ pub struct NotePerformance {
     /// Loudness: ≤32 `[ms, 0–1]` points, linear.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub expr: Vec<[f32; 2]>,
-    /// Legato: no new attack, the note before bends here (one-note lines,
-    /// rest ≤ 240 ticks).
+    /// Legato from the note before (one-note lines).
     #[serde(skip_serializing_if = "is_false")]
     pub slur: bool,
 }

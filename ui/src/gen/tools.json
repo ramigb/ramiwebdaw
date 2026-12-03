@@ -868,7 +868,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -1496,7 +1496,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -1833,7 +1833,7 @@
       "name": "update_notes"
     },
     {
-      "description": "Play notes like a musician: per-note gestures over the unchanged\nwritten notes. `notes`: `[{id, gestures|null}]` (null clears).\n`on`: false = flat (A/B). GM/SoundFont, Synth/Osmium and Resynth\nfollow all gestures. Samplers follow timing only. VST3 uses note\nexpression or single-note MIDI controls if supported.\n`hear` reads shifts as early/late. Undoable. `phrase`: many notes at once.\n\n`phrase`: gestures for many notes at once — `scoop`, `fall`,\n`shift`, `vibrato`, `gate`, `slur` (legato: no new attack, the\nprevious note bends into this one; not on samplers or chords) — on `all`, `phrase_starts` or\n`phrase_ends`. They merge into each note's gestures (a scoop keeps\na fall and vice versa; on very short notes the later one wins); the\nreply lists the ids each one touched.\nE.g. `\"phrase\":{\"gestures\":[{\"type\":\"scoop\"},{\"type\":\"fall\"},{\"type\":\"shift\",\"ms\":18}]}`.\n\nExample: `{\"cmd\":\"set_performance\",\"args\":{\"pattern\":\"p3f9k1\",\"notes\":[{\"id\":\"t1-3\",\"gestures\":{\"bend\":[[0,-80],[90,0]]}}]}}`",
+      "description": "Play notes like a musician: per-note gestures over the unchanged\nwritten notes. `notes`: `[{id, gestures|null}]` (null clears).\n`on`: false = flat (A/B). GM/SoundFont, Synth/Osmium and Resynth\nfollow all gestures. Samplers follow timing only. VST3 uses note\nexpression or single-note MIDI controls if supported.\n`hear` reads shifts as early/late. Undoable. `phrase`: many notes at once.\n\n`phrase`: gestures for many notes at once — `scoop`, `fall`,\n`shift`, `vibrato`, `gate`, `slur` (legato: one attack for a one-note\nline with rests ≤ a 16th; chords and kits keep theirs) — on `all`, `phrase_starts` or\n`phrase_ends`. They merge into each note's gestures (a scoop keeps\na fall and vice versa; on very short notes the later one wins); the\nreply lists the ids each one touched.\nE.g. `\"phrase\":{\"gestures\":[{\"type\":\"scoop\"},{\"type\":\"fall\"},{\"type\":\"shift\",\"ms\":18}]}`.\n\nExample: `{\"cmd\":\"set_performance\",\"args\":{\"pattern\":\"p3f9k1\",\"notes\":[{\"id\":\"t1-3\",\"gestures\":{\"bend\":[[0,-80],[90,0]]}}]}}`",
       "input_schema": {
         "$defs": {
           "AutoSliceMethod": {
@@ -2098,7 +2098,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -2435,7 +2435,7 @@
           },
           "phrase": {
             "default": null,
-            "description": "`{note_ids?,range?,gap?,gestures:[{type:scoop|fall,cents?,ms?}|{type:shift,ms}\n|{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}|{type:slur,on?}]}`,\neach with `target`?: all|phrase_starts|phrase_ends."
+            "description": "`{note_ids?,range?,gap?,gestures:[{type:scoop|fall,cents?,ms?}|{type:shift,ms}\n|{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}|{type:slur,on?}],\nstyle?:singer|balkan_clarinet|jazz_horn|strings|guitar}`, each with\n`target`?: all|phrase_starts|phrase_ends."
           }
         },
         "required": [
@@ -3701,7 +3701,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -4327,7 +4327,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -5036,7 +5036,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -5916,7 +5916,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -7114,7 +7114,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -7713,7 +7713,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -8605,7 +8605,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -9464,7 +9464,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -10080,7 +10080,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -10685,7 +10685,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -11304,7 +11304,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -11955,7 +11955,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -12573,7 +12573,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -13263,7 +13263,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -14018,7 +14018,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {
@@ -14652,7 +14652,7 @@
                 "type": "number"
               },
               "slur": {
-                "description": "Legato: no new attack, the note before bends here (one-note lines,\nrest ≤ 240 ticks).",
+                "description": "Legato from the note before (one-note lines).",
                 "type": "boolean"
               },
               "vibrato": {

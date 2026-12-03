@@ -695,8 +695,8 @@ pub enum Command {
     /// `hear` reads shifts as early/late. Undoable. `phrase`: many notes at once.
     ///
     /// `phrase`: gestures for many notes at once — `scoop`, `fall`,
-    /// `shift`, `vibrato`, `gate`, `slur` (legato: no new attack, the
-    /// previous note bends into this one; not on samplers or chords) — on `all`, `phrase_starts` or
+    /// `shift`, `vibrato`, `gate`, `slur` (legato: one attack for a one-note
+    /// line with rests ≤ a 16th; chords and kits keep theirs) — on `all`, `phrase_starts` or
     /// `phrase_ends`. They merge into each note's gestures (a scoop keeps
     /// a fall and vice versa; on very short notes the later one wins); the
     /// reply lists the ids each one touched.
@@ -713,8 +713,9 @@ pub enum Command {
         #[serde(default)]
         on: Option<bool>,
         /// `{note_ids?,range?,gap?,gestures:[{type:scoop|fall,cents?,ms?}|{type:shift,ms}
-        /// |{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}|{type:slur,on?}]}`,
-        /// each with `target`?: all|phrase_starts|phrase_ends.
+        /// |{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}|{type:slur,on?}],
+        /// style?:singer|balkan_clarinet|jazz_horn|strings|guitar}`, each with
+        /// `target`?: all|phrase_starts|phrase_ends.
         #[serde(default)]
         #[schemars(with = "Option<serde_json::Value>")]
         phrase: Option<PhraseGestures>,
@@ -3917,8 +3918,29 @@ pub struct PhraseGestures {
     /// A rest of at least this many ticks starts a new phrase (default 480).
     #[serde(default)]
     pub gap: Option<u64>,
+    /// A player's habits as a preset; expands before `gestures`.
+    #[serde(default)]
+    pub style: Option<PhraseStyle>,
     /// Applied in order (`gate` first, so `fall` lands on the new end).
+    #[serde(default)]
     pub gestures: Vec<PhraseGesture>,
+}
+
+/// Named playing styles: preset phrase gestures. Tweak the result with
+/// more gestures or per-note `notes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PhraseStyle {
+    /// Scoops into phrases, warm late vibrato, soft fall at the end.
+    Singer,
+    /// Slurred lines, sharp scoops, quick narrow vibrato, short falls.
+    BalkanClarinet,
+    /// Laid back, scooped entries, long falls, late vibrato.
+    JazzHorn,
+    /// Slurred bowing with steady vibrato.
+    Strings,
+    /// Bends into phrases, slides off the ends, notes ring longer.
+    Guitar,
 }
 
 /// One phrase gesture; `target` picks which selected notes it touches.

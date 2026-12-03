@@ -455,8 +455,9 @@ export type Command =
         pattern: string;
         /**
          * `{note_ids?,range?,gap?,gestures:[{type:scoop|fall,cents?,ms?}|{type:shift,ms}
-         * |{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}|{type:slur,on?}]}`,
-         * each with `target`?: all|phrase_starts|phrase_ends.
+         * |{type:vibrato,rate_hz?,depth_cents?,delay_ms?}|{type:gate,value}|{type:slur,on?}],
+         * style?:singer|balkan_clarinet|jazz_horn|strings|guitar}`, each with
+         * `target`?: all|phrase_starts|phrase_ends.
          */
         phrase?: {
           [k: string]: unknown;
@@ -2655,8 +2656,7 @@ export interface NotePerformance {
    */
   shift_ms?: number;
   /**
-   * Legato: no new attack, the note before bends here (one-note lines,
-   * rest ≤ 240 ticks).
+   * Legato from the note before (one-note lines).
    */
   slur?: boolean;
   /**

@@ -1,6 +1,6 @@
 # The player: performance as a layer over the notes
 
-**Status:** phases 1, 2 and 2b merged; hand editing in the piano roll merged; the blind listening page is live (`site/thin-air/`). Phase 3 slurs built on branch `claude/player-3`. Outside the `docs/milestones.md` order.
+**Status:** phases 1, 2 and 2b merged; hand editing in the piano roll merged; the blind listening page is live (`site/thin-air/`). Phase 3 slurs and playing styles built on branch `claude/player-3`; live input not started (the app has no MIDI input yet). Outside the `docs/milestones.md` order.
 Why: `docs/ideas/instrument-from-thin-air.md` (3/3 blind wins for agent-played vs flat GM).
 
 ## Idea in one line
@@ -25,6 +25,9 @@ hear the plain notes again (the A/B switch).
 - `set_performance {pattern, notes?: [{id, gestures | null}], on?: bool}`: write or clear gestures, and the A/B
   switch. Errors list valid note ids and ranges.
 - Reads: `get_pattern` returns `performance` beside `notes`; tool docs tell the agent which engine follows what.
+
+- Playing styles: `set_performance` `phrase.style` (`singer`, `balkan_clarinet`, `jazz_horn`, `strings`, `guitar`)
+  expands into preset phrase gestures; the piano roll's "Play like…" picker sends it.
 
 ## Engines (what follows what)
 | Engine | timing/gate | bend + vibrato | expr | Phase |

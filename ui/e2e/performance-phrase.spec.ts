@@ -11,7 +11,8 @@ import {
 // lane the user clicks "Fall off" and "Lay back": the last note of each
 // phrase now drops off and every note sits behind the beat, without
 // drawing a single curve. One Ctrl+Z takes the lay-back away again.
-// "Slur" then joins each phrase into one breath.
+// "Slur" then joins each phrase into one breath, and "Play like…" applies
+// a whole player's style.
 
 test.afterEach(async ({ page }) => cleanup(page));
 
@@ -107,5 +108,12 @@ test("phrase buttons perform a whole melody at once", async ({ page }) => {
     .toBe(true);
   expect((await perf())[added.note_ids[3]]?.slur).toBe(true);
   expect((await perf())[added.note_ids[0]]?.slur).toBeUndefined();
+
+  // "Play like… Balkan clarinet" adds that player's vibrato to every note.
+  await page.getByTestId("piano-phrase-style").selectOption("balkan_clarinet");
+  await expect
+    .poll(async () => (await perf())[added.note_ids[0]] as { vibrato?: { rate_hz: number } })
+    .toMatchObject({ vibrato: { rate_hz: 6.5 } });
+  await expect(page.getByTestId("piano-phrase-style")).toHaveValue("");
   await expectNoRawError(page);
 });

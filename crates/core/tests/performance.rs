@@ -488,3 +488,30 @@ fn slurs_join_a_line_but_not_a_chord() {
     let chord = core.doc().materialize().project.patterns[&pat].clone();
     assert!(slurs(&chord, 0.5).is_empty(), "a chord breaks the line");
 }
+
+/// A style expands into its preset gestures; an empty phrase names the styles.
+#[test]
+fn phrase_style_expands_into_gestures() {
+    let (mut core, pat, ids) = setup();
+    let mut call = |phrase: serde_json::Value| {
+        core.dispatch(
+            Command::SetPerformance {
+                pattern: pat.clone(),
+                notes: vec![],
+                on: None,
+                phrase: Some(serde_json::from_value(phrase).unwrap()),
+            },
+            user(),
+        )
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
+    };
+    let r = call(json!({"style": "balkan_clarinet"})).unwrap();
+    let t = &r["phrase"]["touched"];
+    assert_eq!(t["slur"], json!([ids[1], ids[2]]), "{r}");
+    assert_eq!(t["scoop"], json!([ids[0]]));
+    assert_eq!(t["fall"], json!([ids[2]]));
+    assert_eq!(t["vibrato"].as_array().unwrap().len(), 3);
+    let err = call(json!({})).unwrap_err();
+    assert!(err.contains("balkan_clarinet"), "{err}");
+}

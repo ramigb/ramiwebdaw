@@ -1130,14 +1130,17 @@ export default function PianoRoll(props: {
 
   // Phrase gestures on the selected notes (or the whole pattern): the core
   // splits phrases at rests and writes ordinary per-note gestures.
-  const performPhrase = (gestures: Record<string, unknown>[]) => {
+  const performPhrase = (gestures: Record<string, unknown>[], style?: string) => {
     const pid = patternId();
     if (pid === undefined) return;
     const ids = [...selected()];
     run(
       {
         cmd: "set_performance",
-        args: { pattern: pid, phrase: ids.length > 0 ? { note_ids: ids, gestures } : { gestures } },
+        args: {
+          pattern: pid,
+          phrase: { ...(ids.length > 0 ? { note_ids: ids } : {}), gestures, ...(style ? { style } : {}) },
+        },
       },
       (r) => {
         if ((r.value as { warning?: string } | null)?.warning)
@@ -2985,6 +2988,24 @@ export default function PianoRoll(props: {
                     </button>
                   )}
                 </For>
+                <select
+                  data-testid="piano-phrase-style"
+                  value=""
+                  disabled={readOnly() || notes().length === 0}
+                  title="Play like… — a player's habits (scoops, vibrato, slurs, falls) on the selected notes, or the whole pattern (one undo step)."
+                  onChange={(e) => {
+                    const style = e.currentTarget.value;
+                    e.currentTarget.value = "";
+                    if (style !== "") performPhrase([], style);
+                  }}
+                >
+                  <option value="">Play like…</option>
+                  <option value="singer">Singer</option>
+                  <option value="balkan_clarinet">Balkan clarinet</option>
+                  <option value="jazz_horn">Jazz horn</option>
+                  <option value="strings">Strings</option>
+                  <option value="guitar">Guitar</option>
+                </select>
               </span>
               <div
                 ref={(el) => {

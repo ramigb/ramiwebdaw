@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use crate::command::{PhraseGesture, PhraseGestures, PhraseTarget};
+use crate::command::{PhraseGesture, PhraseGestures, PhraseStyle, PhraseTarget};
 use crate::model::{
     Note, NotePerformance, Pattern, Vibrato, PERF_BEND_CENTS_MAX, PERF_CURVE_MAX_POINTS,
     PERF_CURVE_MS_MAX, PERF_GATE_MAX, PERF_GATE_MIN, PERF_SHIFT_MS_MAX,
@@ -24,9 +24,16 @@ pub fn apply(
     phrase: &PhraseGestures,
     ms_per_tick: f64,
 ) -> Result<Value, String> {
-    if phrase.gestures.is_empty() {
+    let gestures: Vec<PhraseGesture> = phrase
+        .style
+        .map(style)
+        .unwrap_or_default()
+        .into_iter()
+        .chain(phrase.gestures.iter().cloned())
+        .collect();
+    if gestures.is_empty() {
         return Err(
-            "phrase.gestures is empty. Example: {\"gestures\":[{\"type\":\"scoop\"},{\"type\":\"fall\"}]}"
+            "phrase needs gestures and/or a style. Example: {\"gestures\":[{\"type\":\"scoop\"},{\"type\":\"fall\"}]} or {\"style\":\"balkan_clarinet\"} (styles: singer, balkan_clarinet, jazz_horn, strings, guitar)"
                 .into(),
         );
     }
@@ -112,7 +119,7 @@ pub fn apply(
     };
 
     // Gates first, so a fall lands on the new sounding end.
-    let mut order: Vec<&PhraseGesture> = phrase.gestures.iter().collect();
+    let mut order: Vec<&PhraseGesture> = gestures.iter().collect();
     order.sort_by_key(|g| !matches!(g, PhraseGesture::Gate { .. }));
     let mut touched = serde_json::Map::new();
     for g in order {
@@ -185,6 +192,66 @@ pub fn apply(
         touched.insert(name.into(), json!(ids));
     }
     Ok(json!({ "phrases": phrases.len(), "touched": touched }))
+}
+
+/// A style's preset gestures (default targets, so scoops land on phrase
+/// starts and falls on phrase ends).
+fn style(s: PhraseStyle) -> Vec<PhraseGesture> {
+    use PhraseGesture::*;
+    let scoop = |cents, ms| Scoop {
+        cents: Some(cents),
+        ms: Some(ms),
+        target: None,
+    };
+    let fall = |cents, ms| Fall {
+        cents: Some(cents),
+        ms: Some(ms),
+        target: None,
+    };
+    let vib = |rate, depth, delay| Vibrato {
+        rate_hz: Some(rate),
+        depth_cents: Some(depth),
+        delay_ms: Some(delay),
+        target: None,
+    };
+    let slur = Slur {
+        on: None,
+        target: None,
+    };
+    match s {
+        PhraseStyle::Singer => vec![
+            scoop(-80.0, 100.0),
+            vib(5.5, 25.0, 250.0),
+            fall(-300.0, 250.0),
+        ],
+        PhraseStyle::BalkanClarinet => {
+            vec![
+                slur,
+                scoop(-150.0, 60.0),
+                vib(6.5, 30.0, 120.0),
+                fall(-200.0, 120.0),
+            ]
+        }
+        PhraseStyle::JazzHorn => vec![
+            Shift {
+                ms: 25.0,
+                target: None,
+            },
+            scoop(-100.0, 80.0),
+            vib(5.0, 20.0, 400.0),
+            fall(-700.0, 250.0),
+        ],
+        PhraseStyle::Strings => vec![slur, vib(5.5, 15.0, 200.0)],
+        PhraseStyle::Guitar => vec![
+            Gate {
+                value: 1.3,
+                target: None,
+            },
+            scoop(-100.0, 120.0),
+            vib(5.0, 15.0, 300.0),
+            fall(-1200.0, 150.0),
+        ],
+    }
 }
 
 /// Parameter ranges, as messages naming the valid range.
