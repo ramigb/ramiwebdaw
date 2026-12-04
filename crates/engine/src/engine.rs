@@ -836,9 +836,28 @@ impl Engine {
         let old_live = mem::replace(&mut self.live, live);
         self.retire_live(old_live);
         self.seek_cursor(frame);
-        // shortcut: an edit that moves a sounding audio clip lets the
-        // old voice finish; re-chase on swap when M7 lands per-clip
-        // voices
+        // If playback is running and a track bus just became unmuted
+        // (e.g. unsoloed or unmuted mid-clip) without an active audio
+        // voice already running on that bus, chase its audio clips so
+        // they enter immediately in sync.
+        if self.playing {
+            if let (Some(new_proj), Some(old_proj)) = (self.project.as_ref().map(Arc::clone), &old)
+            {
+                let n = new_proj.mixer.tracks.min(old_proj.mixer.tracks) as usize;
+                for bus in 0..n {
+                    let was_muted = old_proj.mixer.buses.get(bus).is_some_and(|b| b.mute);
+                    let now_muted = new_proj.mixer.buses.get(bus).is_some_and(|b| b.mute);
+                    if was_muted && !now_muted {
+                        let has_voice = self.voices[KIT_VOICES..]
+                            .iter()
+                            .any(|v| v.active && v.bus == bus as u32);
+                        if !has_voice {
+                            self.chase_audio_for_bus(&new_proj, frame, 0, Some(bus as u32));
+                        }
+                    }
+                }
+            }
+        }
         old
     }
 
@@ -1748,7 +1767,22 @@ impl Engine {
     /// audio. Allocation-free: scans the short `audio_events` list
     /// into the reserved voice slots.
     fn chase_audio(&mut self, project: &EngineProject, pos: u64, delay: u32) {
+        self.chase_audio_for_bus(project, pos, delay, None);
+    }
+
+    fn chase_audio_for_bus(
+        &mut self,
+        project: &EngineProject,
+        pos: u64,
+        delay: u32,
+        only_bus: Option<u32>,
+    ) {
         for event in &project.audio_events {
+            if let Some(bus) = only_bus {
+                if event.bus != bus {
+                    continue;
+                }
+            }
             let Some(off_frame) = event.off_frame else {
                 continue;
             };

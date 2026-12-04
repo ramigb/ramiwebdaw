@@ -936,6 +936,8 @@ pub(crate) fn write_instrument(im: &LoroMap, instrument: &Instrument) -> LoroRes
                 pm.insert("release_ms", pad.release_ms)?;
                 pm.insert("choke", i64::from(pad.choke))?;
                 pm.insert("mode", pad.mode.as_str())?;
+                pm.insert("mute", pad.mute)?;
+                pm.insert("solo", pad.solo)?;
             }
         }
         Instrument::Sampler {

@@ -538,6 +538,59 @@ fn bpm_click_train_174_within_1() {
 }
 
 #[test]
+fn bpm_click_train_75() {
+    let x = click_track(75.0, 10.0);
+    let b = bpm(&x, RATE).expect("tempo");
+    eprintln!("click 75: got {b:.2} BPM, error {:.2}", (b - 75.0).abs());
+    assert!((b - 75.0).abs() <= 1.0, "expected ≈75 BPM, got {b}");
+}
+
+#[test]
+fn bpm_drum_groove_75_with_eighth_hats_not_doubled() {
+    // 75 BPM groove: strong hits on every quarter note (0.8 s) plus
+    // lighter eighth-note hi-hat subdivisions (0.4 s = 150 BPM grid).
+    // Must detect ~75 BPM, not 150 BPM.
+    let dur = 10.0;
+    let n = (dur * RATE as f32) as usize;
+    let mut x = vec![0.0f32; n];
+    let eighth = 60.0 / 150.0;
+    let mut t = 0.25f32;
+    let mut idx = 0usize;
+    while t < dur - 0.1 {
+        let start = (t * RATE as f32) as usize;
+        let is_beat = idx.is_multiple_of(2);
+        let amp = if is_beat { 0.9f32 } else { 0.35f32 };
+        let freq = if is_beat { 140.0f32 } else { 6000.0f32 };
+        let decay = if is_beat { 0.025f32 } else { 0.010f32 };
+        let len = (0.06 * RATE as f32) as usize;
+        for k in 0..len {
+            if start + k >= n {
+                break;
+            }
+            let s = k as f32 / RATE as f32;
+            let env = (-s / decay).exp();
+            x[start + k] += amp * env * (std::f32::consts::TAU * freq * s).sin();
+        }
+        t += eighth;
+        idx += 1;
+    }
+    let b = bpm(&x, RATE).expect("tempo");
+    eprintln!(
+        "groove 75+hats: got {b:.2} BPM, error {:.2}",
+        (b - 75.0).abs()
+    );
+    assert!((b - 75.0).abs() <= 1.5, "expected ≈75 BPM, got {b}");
+}
+
+#[test]
+fn bpm_click_train_150() {
+    let x = click_track(150.0, 10.0);
+    let b = bpm(&x, RATE).expect("tempo");
+    eprintln!("click 150: got {b:.2} BPM, error {:.2}", (b - 150.0).abs());
+    assert!((b - 150.0).abs() <= 1.0, "expected ≈150 BPM, got {b}");
+}
+
+#[test]
 fn bpm_none_on_silence() {
     assert_eq!(bpm(&vec![0.0; 9 * RATE as usize], RATE), None);
     // Too short (< ~4 s) also returns None even with content.

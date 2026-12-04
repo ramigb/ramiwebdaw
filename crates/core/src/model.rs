@@ -948,12 +948,19 @@ pub struct Pad {
     /// Playback mode; default one-shot.
     #[serde(default)]
     pub mode: PadMode,
+    /// Pad muted (silenced during playback and render); default `false`.
+    #[serde(default)]
+    pub mute: bool,
+    /// Pad soloed (while any pad on the kit is soloed, non-solo pads
+    /// are silenced); default `false`.
+    #[serde(default)]
+    pub solo: bool,
 }
 
 impl Default for Pad {
     /// The defaults commands write and materialize assumes: centered,
-    /// unpitched, full sample, no envelope, no choke, one-shot. `id` and
-    /// `sample` are empty — every real pad needs both.
+    /// unpitched, full sample, no envelope, no choke, one-shot, unmuted,
+    /// unsoloed. `id` and `sample` are empty — every real pad needs both.
     fn default() -> Self {
         Self {
             id: String::new(),
@@ -970,6 +977,8 @@ impl Default for Pad {
             release_ms: pad_release_default(),
             choke: 0,
             mode: PadMode::default(),
+            mute: false,
+            solo: false,
         }
     }
 }

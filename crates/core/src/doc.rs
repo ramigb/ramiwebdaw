@@ -3710,6 +3710,8 @@ fn read_pad(el: &ValueOrContainer, ctx: &str, warnings: &mut Vec<String>) -> Opt
             PadMode::OneShot
         }
     };
+    let mute = opt_bool(m, "mute", ctx, warnings).unwrap_or(false);
+    let solo = opt_bool(m, "solo", ctx, warnings).unwrap_or(false);
     Some(Pad {
         id,
         key,
@@ -3725,6 +3727,8 @@ fn read_pad(el: &ValueOrContainer, ctx: &str, warnings: &mut Vec<String>) -> Opt
         release_ms,
         choke,
         mode,
+        mute,
+        solo,
     })
 }
 

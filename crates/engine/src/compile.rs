@@ -1633,8 +1633,12 @@ pub fn compile_with_audio(
         let sampler = match instrument {
             Instrument::Sampler { mode } => match mode {
                 SamplerMode::Kit { pads } => {
+                    let any_pad_solo = pads.iter().any(|p| p.solo);
                     let mut pads_by_key: HashMap<u8, PadParams> = HashMap::new();
                     for pad in pads {
+                        if pad.mute || (any_pad_solo && !pad.solo) {
+                            continue;
+                        }
                         // "kit:<name>" → a bundled buffer deduped via
                         // kit_indices; an AudioId (a project.audio
                         // key, written e.g. by slicer_to_kit) → the
@@ -2255,8 +2259,9 @@ pub fn compile_with_audio(
     // The strip graph: every `project.tracks` entry gets a bus (even a
     // muted/soloed-out one — bus index must equal the track index every
     // event carries), then `project.returns` in order, then master.
-    // Track mute/solo stay compile-time filters on events; return and
-    // master `mute` silence their bus inside `process`.
+    // Track mute/solo both filter compiled events AND mute the track's
+    // bus so already-sounding voices (long audio clips, synth tails,
+    // plugins, insert FX) fall silent immediately on solo/mute.
     let n_tracks = project.tracks.len() as u32;
     let track_ids: HashMap<&str, u32> = project
         .tracks
@@ -2276,7 +2281,11 @@ pub fn compile_with_audio(
         .tracks
         .iter()
         .enumerate()
-        .map(|(i, t)| compile_strip(&t.strip, i as u32, n_tracks, &return_ids, &track_ids))
+        .map(|(i, t)| {
+            let mut bus = compile_strip(&t.strip, i as u32, n_tracks, &return_ids, &track_ids);
+            bus.mute = t.mute || (any_solo && !t.solo);
+            bus
+        })
         .chain(project.returns.iter().enumerate().map(|(i, r)| {
             compile_strip(
                 &r.strip,

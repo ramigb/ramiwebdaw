@@ -727,6 +727,8 @@ export default function Playlist(props: {
   // Local gesture preview while the ruler is being dragged; committed
   // once, on release, via set_loop. Never written into the mirror.
   const [drag, setDrag] = createSignal<{ a: number; b: number } | null>(null);
+  const [playheadScrub, setPlayheadScrub] = createSignal<number | null>(null);
+  let rulerEl: HTMLDivElement | undefined;
   // View-local clip selection (like the piano roll's note selection).
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(
     new Set<string>(),
@@ -2374,6 +2376,28 @@ export default function Playlist(props: {
     window.addEventListener("mouseup", up);
   };
 
+  // Dragging the playhead handle on the ruler scrubs the playhead smoothly
+  // without creating a loop region; commits one seek on release.
+  const onPlayheadHandleDown = (e: MouseEvent) => {
+    if (e.button !== 0 || !rulerEl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = rulerEl;
+    setPlayheadScrub(tickAt(el, e.clientX));
+    const move = (ev: MouseEvent) => {
+      setPlayheadScrub(tickAt(el, ev.clientX));
+    };
+    const up = (ev: MouseEvent) => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      const t = tickAt(el, ev.clientX);
+      setPlayheadScrub(null);
+      props.seek?.(t);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+
   /** The region the loop element shows: the snapped drag preview while
    * dragging, else the mirror's loop_region. */
   const loopShown = (): { start: number; end: number } | null => {
@@ -3266,8 +3290,9 @@ export default function Playlist(props: {
             <div class="pl-ruler-corner" />
             <div
               class="pl-ruler"
+              ref={rulerEl}
               data-testid="playlist-ruler"
-              title="Bar ruler — click to move the playhead (Stop returns there), drag to set the loop region."
+              title="Bar ruler — click to move the playhead (Stop returns there), drag to set the loop region, or drag the playhead handle to scrub."
               onMouseDown={onRulerDown}
             >
               <For each={barIndexes()}>
@@ -3300,9 +3325,16 @@ export default function Playlist(props: {
               class="pl-playhead"
               data-testid="playlist-playhead"
               style={{
-                left: `${LANE_HEAD_PX + props.playhead!() / ticksPerPx()}px`,
+                left: `${LANE_HEAD_PX + (playheadScrub() ?? props.playhead!()) / ticksPerPx()}px`,
               }}
-            />
+            >
+              <div
+                class="pl-playhead-handle"
+                data-testid="playlist-playhead-handle"
+                title="Drag to scrub the playhead."
+                onMouseDown={onPlayheadHandleDown}
+              />
+            </div>
           </Show>
           <Show when={energyShown()}>
             <div class="pl-auto-row pl-energy" data-testid="energy-lane">

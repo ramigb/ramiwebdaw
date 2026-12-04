@@ -691,6 +691,8 @@ const PAD_FIELDS = [
   "release_ms",
   "choke",
   "mode",
+  "mute",
+  "solo",
 ];
 const MELODIC_ROOT_DEFAULT = 60;
 
@@ -1101,6 +1103,8 @@ interface FakePad {
   release_ms: number;
   choke: number;
   mode: "one_shot" | "gated";
+  mute: boolean;
+  solo: boolean;
 }
 
 interface FakeNote {
@@ -1925,6 +1929,8 @@ const padParamDescriptors = (): Record<string, unknown>[] => [
     values: ["one_shot", "gated"],
     default: "one_shot",
   },
+  { name: "mute", kind: "bool", default: false },
+  { name: "solo", kind: "bool", default: false },
 ];
 
 /** `list_param_descriptors` for a synth track: the Basic model lists
@@ -4703,6 +4709,8 @@ export class FakeTransport implements Transport {
         release_ms: 5,
         choke,
         mode: "one_shot",
+        mute: false,
+        solo: false,
       }));
       return { type: "sampler", mode: { type: "kit", pads } };
     }
@@ -7294,6 +7302,8 @@ export class FakeTransport implements Transport {
           release_ms: numOr(args.release_ms, 5),
           choke: numOr(args.choke, 0),
           mode: args.mode === "gated" ? "gated" : "one_shot",
+          mute: args.mute === true,
+          solo: args.solo === true,
         };
         pads.push(pad);
         const label = pad.sample.startsWith("kit:")
@@ -7661,6 +7671,8 @@ export class FakeTransport implements Transport {
             release_ms: SLICER_EDGE_MS,
             choke: 0,
             mode: "one_shot",
+            mute: false,
+            solo: false,
           });
         }
         this.commit();
@@ -11065,6 +11077,12 @@ export class FakeTransport implements Transport {
       mode !== "gated"
     ) {
       return `mode must be "one_shot" or "gated" (got ${JSON.stringify(mode)})`;
+    }
+    for (const f of ["mute", "solo"] as const) {
+      const v = args[f];
+      if (v !== undefined && v !== null && typeof v !== "boolean") {
+        return `${f} must be a boolean (got ${JSON.stringify(v)})`;
+      }
     }
     return null;
   }

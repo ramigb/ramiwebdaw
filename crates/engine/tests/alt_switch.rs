@@ -79,6 +79,8 @@ fn kit_project(hits: &[(u64, u64)], loop_ticks: Option<u64>) -> EngineProject {
                 release_ms: None,
                 choke: None,
                 mode: None,
+                mute: None,
+                solo: None,
             },
             user(),
         )

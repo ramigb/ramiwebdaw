@@ -37,11 +37,16 @@ pub fn bpm(x: &[f32], rate: u32) -> Option<f32> {
         for i in 0..n - lag {
             sum += f64::from(e[i]) * f64::from(e[i + lag]);
         }
-        *slot = sum;
+        // Unbiased mean autocorrelation so lower BPMs (longer lags with
+        // fewer overlapping frames) are not systematically penalized
+        // relative to double-tempo lags on short clips.
+        *slot = sum / (n - lag) as f64;
     }
 
     // Harmonic-reinforced score with a log-normal prior around
-    // 120 BPM — half/double-tempo lags need real evidence to win.
+    // 125 BPM — keeps uniform click trains in the standard 65–190 BPM
+    // range while letting half-tempo grooves win below via the
+    // sub-harmonic check when alternating beats are stronger.
     let score = |lag: usize| {
         let mut s = ac[lag];
         if 2 * lag <= hi {
@@ -50,7 +55,7 @@ pub fn bpm(x: &[f32], rate: u32) -> Option<f32> {
         if 3 * lag <= hi {
             s += 0.25 * ac[3 * lag];
         }
-        let z = (60.0 / (lag as f64 * hop_sec) / 120.0).log2() / 0.9;
+        let z = (60.0 / (lag as f64 * hop_sec) / 125.0).log2() / 0.9;
         s * (-0.5 * z * z).exp()
     };
     let mut best = lag_min;
@@ -61,6 +66,23 @@ pub fn bpm(x: &[f32], rate: u32) -> Option<f32> {
     }
     if score(best) <= 0.0 {
         return None;
+    }
+
+    // Octave disambiguation: if the winning lag's double (half-tempo,
+    // still within 60–200 BPM) has a meaningfully stronger raw
+    // autocorrelation peak, the faster lag was locking onto eighth-note
+    // subdivisions (e.g. hi-hats on a 75 BPM groove reading as 150 BPM)
+    // rather than the primary beat period.
+    let dbl = 2 * best;
+    if dbl <= lag_max && ac[best] > 0.0 {
+        let lo = dbl.saturating_sub(1).max(lag_min);
+        let hi_dbl = (dbl + 1).min(lag_max);
+        let best_dbl = (lo..=hi_dbl)
+            .max_by(|&a, &b| ac[a].total_cmp(&ac[b]))
+            .unwrap_or(dbl);
+        if ac[best_dbl] > ac[best] * 1.12 {
+            best = best_dbl;
+        }
     }
 
     // Parabolic interpolation on the raw autocorrelation around the

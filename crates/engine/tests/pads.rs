@@ -168,6 +168,8 @@ fn edit_pad(core: &mut Core, track: &str, key: u64, edit: PadEdit) {
             release_ms: edit.release_ms,
             choke: edit.choke,
             mode: edit.mode,
+            mute: None,
+            solo: None,
         },
         user(),
     )
@@ -497,5 +499,121 @@ fn default_pad_output_unchanged() {
     assert!(
         audio[2 * buffer.len()..].iter().all(|&s| s == 0.0),
         "default pad kept sounding past the buffer end"
+    );
+}
+
+#[test]
+fn pad_mute_and_solo_gate_kit_playback() {
+    // Kick at beat 1 (tick 0), Snare (GM 38) at beat 2 (tick 960).
+    const SNARE: u64 = 38;
+    let (mut core, track) = kit_project(&[
+        (KICK, 0, STEP_TICKS, Some(1.0)),
+        (SNARE, 960, STEP_TICKS, Some(1.0)),
+    ]);
+    let beat2 = (960.0 * (SR as f64 * 60.0 / (120.0 * 960.0))) as usize; // 24000 frames
+    let total = beat2 + 12_000;
+
+    // Baseline: both pads sound.
+    let base = mono(&render(&core, total));
+    assert!(peak(&base, 0..4000) > 0.05, "baseline kick must sound");
+    assert!(
+        peak(&base, beat2..beat2 + 4000) > 0.05,
+        "baseline snare must sound"
+    );
+
+    // Mute kick: kick is silent, snare still sounds.
+    let kick_id = pad_id(&core.project(), &track, KICK);
+    let snare_id = pad_id(&core.project(), &track, SNARE);
+    core.dispatch(
+        Command::UpdatePad {
+            track: track.clone(),
+            pad: kick_id.clone(),
+            key: None,
+            sample: None,
+            gain_db: None,
+            pan: None,
+            pitch: None,
+            start: None,
+            end: None,
+            attack_ms: None,
+            decay_ms: None,
+            sustain: None,
+            release_ms: None,
+            choke: None,
+            mode: None,
+            mute: Some(true),
+            solo: None,
+        },
+        user(),
+    )
+    .expect("mute kick");
+    let muted = mono(&render(&core, total));
+    assert_eq!(peak(&muted, 0..4000), 0.0, "muted kick must be silent");
+    assert!(
+        peak(&muted, beat2..beat2 + 4000) > 0.05,
+        "unmuted snare must sound"
+    );
+
+    // Unmute kick, solo kick: only kick sounds, snare is silent.
+    core.dispatch(
+        Command::UpdatePad {
+            track: track.clone(),
+            pad: kick_id.clone(),
+            key: None,
+            sample: None,
+            gain_db: None,
+            pan: None,
+            pitch: None,
+            start: None,
+            end: None,
+            attack_ms: None,
+            decay_ms: None,
+            sustain: None,
+            release_ms: None,
+            choke: None,
+            mode: None,
+            mute: Some(false),
+            solo: Some(true),
+        },
+        user(),
+    )
+    .expect("solo kick");
+    let solo_kick = mono(&render(&core, total));
+    assert!(peak(&solo_kick, 0..4000) > 0.05, "soloed kick must sound");
+    assert_eq!(
+        peak(&solo_kick, beat2..beat2 + 4000),
+        0.0,
+        "non-soloed snare must be silent"
+    );
+
+    // Solo snare as well: both sound.
+    core.dispatch(
+        Command::UpdatePad {
+            track: track.clone(),
+            pad: snare_id,
+            key: None,
+            sample: None,
+            gain_db: None,
+            pan: None,
+            pitch: None,
+            start: None,
+            end: None,
+            attack_ms: None,
+            decay_ms: None,
+            sustain: None,
+            release_ms: None,
+            choke: None,
+            mode: None,
+            mute: None,
+            solo: Some(true),
+        },
+        user(),
+    )
+    .expect("solo snare");
+    let solo_both = mono(&render(&core, total));
+    assert!(peak(&solo_both, 0..4000) > 0.05, "both solo: kick sounds");
+    assert!(
+        peak(&solo_both, beat2..beat2 + 4000) > 0.05,
+        "both solo: snare sounds"
     );
 }

@@ -3765,20 +3765,35 @@ button[aria-pressed="true"] {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 3px;
-  padding: 3px 10px;
+  gap: 2px;
+  padding: 3px 10px 4px;
   background: var(--bg-0);
   border: 1px solid var(--border);
   border-radius: var(--radius-2);
   box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.65);
-  min-width: 112px;
+  min-width: 196px;
 }
 
 .transport-lcd-top {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
+}
+
+.position-toggle {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 0;
+  min-height: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.position-toggle:hover .transport-unit {
+  color: var(--accent);
 }
 
 .position-readout {
@@ -3789,32 +3804,86 @@ button[aria-pressed="true"] {
   text-shadow: 0 0 8px var(--accent-glow);
   min-width: 0;
   text-align: left;
+  font-variant-numeric: tabular-nums;
 }
 
 .transport-unit {
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 600;
   letter-spacing: 0.08em;
   color: var(--text-muted);
   text-transform: uppercase;
+  transition: color 0.12s ease;
+}
+
+.position-total {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .playhead-lane {
+  position: relative;
+  display: flex;
+  align-items: center;
   width: 100%;
-  height: 3px;
-  background: var(--bg-2);
+  height: 12px;
+  background: transparent;
   border: none;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  overflow: visible;
+}
+
+.playhead-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  background: var(--bg-2);
   border-radius: 2px;
   overflow: hidden;
 }
 
-.playhead-marker {
+.playhead-loop {
+  position: absolute;
   top: 0;
   bottom: 0;
-  width: 6px;
+  background: rgba(34, 211, 238, 0.25);
+}
+
+.playhead-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  background: var(--accent);
   border-radius: 2px;
+}
+
+.playhead-marker {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 0 6px var(--accent);
+  transition: transform 0.1s ease;
+  pointer-events: none;
+}
+
+.playhead-lane:hover .playhead-marker,
+.playhead-lane.scrubbing .playhead-marker {
+  transform: translate(-50%, -50%) scale(1.25);
+}
+
+.playhead-lane:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 
 .transport-controls {
@@ -4162,6 +4231,23 @@ button[aria-pressed="true"] {
 .pl-playhead {
   background: var(--accent);
   box-shadow: 0 0 10px var(--accent);
+}
+
+.pl-playhead-handle {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translateX(-50%);
+  background: var(--accent);
+  clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%);
+  pointer-events: auto;
+  cursor: ew-resize;
+}
+
+.pl-playhead-handle:hover {
+  filter: brightness(1.15);
 }
 
 .pl-ruler {
