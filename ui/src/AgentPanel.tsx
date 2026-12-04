@@ -57,7 +57,7 @@ import { BuddyFace } from "./AgentBuddy";
 import { agentDid, idsIn, setAgentBusy } from "./agentActivity";
 
 const SCRIPTED_PROVIDER_ID = "scripted";
-/** Size of the tool list an API model gets each request (CLI agents read it over MCP). */
+/** Size of the tool list the model gets each request (MCP sends CLI agents the same slim shape). */
 const TOOLS_CHARS = JSON.stringify(modelToolDefs(toolsJsonData as ToolsJson)).length;
 // shortcut: ~4 characters per token, fine for a gauge; real counts arrive after a turn.
 const estTokens = (chars: number) => Math.round(chars / 4);
@@ -341,7 +341,7 @@ export default function AgentPanel(props: {
     (props.studio?.() ? systemPrompt + STUDIO_UI_PROMPT : systemPrompt).length;
   /** Estimated tokens the next request starts with (before the project snapshot). */
   const contextEstimate = () =>
-    estTokens(systemChars() + chatChars() + (cliAgent() === undefined ? TOOLS_CHARS : 0));
+    estTokens(systemChars() + chatChars() + TOOLS_CHARS);
 
   /** `/clear` and the Clear button: empty the chat so the next turn starts fresh. */
   const clearChat = async () => {
@@ -898,7 +898,7 @@ export default function AgentPanel(props: {
           <dt>Instructions</dt>
           <dd>~{fmtTokens(estTokens(systemChars()))}</dd>
           <dt>Tools</dt>
-          <dd>{cliAgent() === undefined ? `~${fmtTokens(estTokens(TOOLS_CHARS))}` : "via MCP"}</dd>
+          <dd>~{fmtTokens(estTokens(TOOLS_CHARS))}</dd>
           <dt>Chat ({messages().length} messages)</dt>
           <dd>~{fmtTokens(estTokens(chatChars()))}</dd>
           <Show when={usage()?.inputTokens ? usage() : undefined}>
