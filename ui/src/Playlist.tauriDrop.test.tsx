@@ -281,7 +281,7 @@ describe("tauri file drop", () => {
         "end_tx",
       ]),
     );
-    expect(calls()[2].args).toEqual({ kind: "audio" });
+    expect(calls()[2].args).toEqual({ kind: "audio", name: "hit" });
 
     // The mirror renders the created audio lane; the clip must be on
     // ITS track id, not the instrument lane's.
@@ -316,6 +316,81 @@ describe("tauri file drop", () => {
         .getByTestId(`playlist-lane-${instrument}`)
         .querySelector("[data-testid^='playlist-clip-']"),
     ).toBeNull();
+  });
+
+  it("tauri_batch_drop_creates_one_named_audio_track_per_file", async () => {
+    const transport = new FakeTransport();
+    const instrument = await addTrack(transport, "instrument");
+    const a1 = transport.seedAudio({
+      name: "drums.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+    });
+    const a2 = transport.seedAudio({
+      name: "bass.mp3",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+    });
+    const utils = await renderPlaylist(transport);
+    await waitFor(() => expect(tauri.handlers).toHaveLength(1));
+
+    const real = transport.dispatch.bind(transport);
+    const spy = vi.spyOn(transport, "dispatch").mockImplementation(
+      (cmd: unknown, opts?: Parameters<FakeTransport["dispatch"]>[1]) => {
+        const c = cmd as Command;
+        if (c.cmd === "import_audio") {
+          return Promise.resolve<DispatchResult>({
+            ok: true,
+            value: { audio_id: c.args.path === "/stems/drums.wav" ? a1 : a2 },
+            changed: true,
+          });
+        }
+        return real(cmd, opts);
+      },
+    );
+    const calls = () =>
+      spy.mock.calls
+        .map(([c]) => c as Command)
+        .filter((c) => DROP_CMDS.has(c.cmd));
+
+    const instArea = laneClips(utils, instrument);
+    layOut(instArea, { left: LANE_HEAD_PX, top: 0, width: 960, height: 40 });
+
+    drop(["/stems/drums.wav", "/stems/bass.mp3"], { x: LANE_HEAD_PX + 250, y: 5 });
+
+    await waitFor(() =>
+      expect(calls().map((c) => c.cmd)).toEqual([
+        "begin_tx",
+        "import_audio",
+        "add_track",
+        "add_audio_clip",
+        "import_audio",
+        "add_track",
+        "add_audio_clip",
+        "end_tx",
+      ]),
+    );
+    expect(calls()[2].args).toEqual({ kind: "audio", name: "drums" });
+    expect(calls()[5].args).toEqual({ kind: "audio", name: "bass" });
+
+    // Both new audio lanes render with their own clips at 2 bars.
+    await waitFor(() => {
+      const lanes = [
+        ...utils.container.querySelectorAll<HTMLElement>(
+          "[data-testid^='playlist-lane-']",
+        ),
+      ].filter(
+        (l) => l.getAttribute("data-testid") !== `playlist-lane-${instrument}`,
+      );
+      expect(lanes).toHaveLength(2);
+      for (const lane of lanes) {
+        const clip = lane.querySelector("[data-testid^='playlist-clip-']");
+        expect(clip?.getAttribute("data-start")).toBe(String(2 * BAR));
+        expect(clip?.getAttribute("data-kind")).toBe("audio");
+      }
+    });
   });
 
   it("tauri_drop_listener_unlistens_on_cleanup", async () => {

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { addPadFromFile, dropAudioFiles, importStatus } from "./audioDrop";
+import {
+  addPadFromFile,
+  BatchImportError,
+  dropAudioFiles,
+  importStatus,
+} from "./audioDrop";
 import type { Command, DispatchResult, Transport } from "./transport";
 
 interface Call {
@@ -63,12 +68,13 @@ describe("dropAudioFiles", () => {
     expect(calls[2].args).toEqual({ track: "t1", audio: "a1", start: 3840 });
   });
 
-  it("creates one audio track when the drop has no audio track target", async () => {
+  it("creates one named audio track per file when the drop has no audio track target", async () => {
+    let nextTrack = 1;
     const { transport, calls } = stubTransport((call) => {
       if (call.cmd === "import_audio") {
         return ok({ audio_id: call.args.path === "/a.wav" ? "a1" : "a2" });
       }
-      if (call.cmd === "add_track") return ok({ track_id: "t9" });
+      if (call.cmd === "add_track") return ok({ track_id: `t${nextTrack++}` });
       if (call.cmd === "add_audio_clip") return ok({ clip_id: "cx" });
       return ok({});
     });
@@ -81,13 +87,172 @@ describe("dropAudioFiles", () => {
       "add_track",
       "add_audio_clip",
       "import_audio",
+      "add_track",
       "add_audio_clip",
       "end_tx",
     ]);
-    expect(calls[2].args).toEqual({ kind: "audio" });
-    // Both files land on the created track at the drop tick.
-    expect(calls[3].args).toEqual({ track: "t9", audio: "a1", start: 7680 });
-    expect(calls[5].args).toEqual({ track: "t9", audio: "a2", start: 7680 });
+    expect(calls[2].args).toEqual({ kind: "audio", name: "a" });
+    expect(calls[3].args).toEqual({ track: "t1", audio: "a1", start: 7680 });
+    expect(calls[5].args).toEqual({ kind: "audio", name: "b" });
+    expect(calls[6].args).toEqual({ track: "t2", audio: "a2", start: 7680 });
+  });
+
+  it("puts the first file on the hovered audio track and creates new tracks for the rest", async () => {
+    let nextTrack = 2;
+    const { transport, calls } = stubTransport((call) => {
+      if (call.cmd === "import_audio") {
+        return ok({
+          audio_id: call.args.path === "/drums.wav" ? "a1" : "a2",
+        });
+      }
+      if (call.cmd === "add_track") return ok({ track_id: `t${nextTrack++}` });
+      if (call.cmd === "add_audio_clip") return ok({ clip_id: "cx" });
+      return ok({});
+    });
+
+    await dropAudioFiles(transport, ["/drums.wav", "/bass.mp3"], {
+      track: "t1",
+      tick: 3840,
+    });
+
+    expect(names(calls)).toEqual([
+      "begin_tx",
+      "import_audio",
+      "add_audio_clip",
+      "import_audio",
+      "add_track",
+      "add_audio_clip",
+      "end_tx",
+    ]);
+    expect(calls[2].args).toEqual({ track: "t1", audio: "a1", start: 3840 });
+    expect(calls[4].args).toEqual({ kind: "audio", name: "bass" });
+    expect(calls[5].args).toEqual({ track: "t2", audio: "a2", start: 3840 });
+  });
+
+  it("keeps importing valid files in a batch when one file fails, then reports the failure", async () => {
+    let nextTrack = 1;
+    const { transport, calls } = stubTransport((call) => {
+      if (call.cmd === "import_audio") {
+        if (call.args.path === "/bad.wav") {
+          return fail('cannot import "/bad.wav": corrupt file');
+        }
+        return ok({ audio_id: call.args.path === "/a.wav" ? "a1" : "a3" });
+      }
+      if (call.cmd === "add_track") return ok({ track_id: `t${nextTrack++}` });
+      if (call.cmd === "add_audio_clip") return ok({ clip_id: "cx" });
+      return ok({});
+    });
+
+    let caught: unknown;
+    try {
+      await dropAudioFiles(
+        transport,
+        ["/a.wav", "/bad.wav", "/c.mp3"],
+        { tick: 0 },
+      );
+    } catch (e) {
+      caught = e;
+    }
+
+    expect(caught).toBeInstanceOf(BatchImportError);
+    const err = caught as BatchImportError;
+    expect(err.imported).toBe(2);
+    expect(err.failed).toHaveLength(1);
+    expect(err.failed[0].path).toBe("/bad.wav");
+    expect(importStatus()).toBeNull();
+    expect(names(calls)).toEqual([
+      "begin_tx",
+      "import_audio",
+      "add_track",
+      "add_audio_clip",
+      "import_audio",
+      "import_audio",
+      "add_track",
+      "add_audio_clip",
+      "end_tx",
+    ]);
+  });
+
+  it("serializes overlapping drops on the same transport instead of colliding on begin_tx", async () => {
+    let releaseFirst: (r: DispatchResult) => void = () => {};
+    let txOpen = false;
+    const order: string[] = [];
+    const transport: Transport = {
+      dispatch: (cmd: Command) => {
+        order.push(cmd.cmd);
+        if (cmd.cmd === "begin_tx") {
+          if (txOpen) {
+            return Promise.resolve({
+              ok: false,
+              error: { code: "tx_open", message: "a transaction is already open" },
+            });
+          }
+          txOpen = true;
+          return Promise.resolve(ok({}));
+        }
+        if (cmd.cmd === "end_tx") {
+          txOpen = false;
+          return Promise.resolve(ok({}));
+        }
+        if (cmd.cmd === "import_audio" && cmd.args.path === "/first.wav") {
+          return new Promise((r) => (releaseFirst = r));
+        }
+        if (cmd.cmd === "import_audio") return Promise.resolve(ok({ audio_id: "a2" }));
+        if (cmd.cmd === "add_track") return Promise.resolve(ok({ track_id: "t1" }));
+        return Promise.resolve(ok({ clip_id: "c1" }));
+      },
+      query: () => Promise.resolve({}),
+      onChange: () => () => {},
+    };
+
+    const p1 = dropAudioFiles(transport, ["/first.wav"], { tick: 0 });
+    const p2 = dropAudioFiles(transport, ["/second.wav"], { tick: 0 });
+    await Promise.resolve();
+    await Promise.resolve();
+    releaseFirst(ok({ audio_id: "a1" }));
+    await Promise.all([p1, p2]);
+
+    expect(order).toEqual([
+      "begin_tx",
+      "import_audio",
+      "add_track",
+      "add_audio_clip",
+      "end_tx",
+      "begin_tx",
+      "import_audio",
+      "add_track",
+      "add_audio_clip",
+      "end_tx",
+    ]);
+  });
+
+  it("shows 1/N progress in the top bar without flickering during a batch import", async () => {
+    const seen: (string | null)[] = [];
+    let nextTrack = 1;
+    const transport: Transport = {
+      dispatch: (cmd: Command) => {
+        if (cmd.cmd === "import_audio" || cmd.cmd === "add_track") {
+          seen.push(importStatus());
+        }
+        if (cmd.cmd === "import_audio") return Promise.resolve(ok({ audio_id: "a1" }));
+        if (cmd.cmd === "add_track") return Promise.resolve(ok({ track_id: `t${nextTrack++}` }));
+        return Promise.resolve(ok({ clip_id: "c1" }));
+      },
+      query: () => Promise.resolve({}),
+      onChange: () => () => {},
+    };
+
+    await dropAudioFiles(transport, ["C:\\Stems\\Kick.wav", "C:\\Stems\\Snare.mp3"], {
+      tick: 0,
+    });
+
+    expect(seen).toEqual([
+      "Importing 1/2: Kick.wav…",
+      "Importing 1/2: Kick.wav…",
+      "Importing 2/2: Snare.mp3…",
+      "Importing 2/2: Snare.mp3…",
+    ]);
+    expect(importStatus()).toBeNull();
   });
 
   it("names the undo step with the caller's label", async () => {

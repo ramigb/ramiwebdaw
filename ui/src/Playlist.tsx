@@ -65,7 +65,7 @@ import { Portal } from "solid-js/web";
 import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import { TICKS_PER_BAR, TICKS_PER_BEAT, TICKS_PER_STEP } from "./position";
-import { dropAudioFiles } from "./audioDrop";
+import { BatchImportError, dropAudioFiles } from "./audioDrop";
 import { pickPaths } from "./pickPath";
 import {
   ChevronDown,
@@ -2212,13 +2212,30 @@ export default function Playlist(props: {
       tick,
     }).then(
       () => setError(null),
-      (e: unknown) => setError(uiError("import the dropped files", e)),
+      (e: unknown) => {
+        if (e instanceof BatchImportError && e.imported > 0) {
+          const failedNames = e.failed.map(
+            (f) => f.path.split(/[\\/]/).pop() ?? f.path,
+          );
+          const sample =
+            failedNames.length === 1
+              ? failedNames[0]
+              : `${failedNames[0]} and ${failedNames.length - 1} more`;
+          setError({
+            text: `Imported ${e.imported} ${e.imported === 1 ? "track" : "tracks"}, but couldn't import ${sample} — only WAV and MP3 files work.`,
+            detail: uiError("import the dropped files", e).detail,
+          });
+          return;
+        }
+        setError(uiError("import the dropped files", e));
+      },
     );
   };
 
   onMount(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     let unlisten: (() => void) | undefined;
+    let disposed = false;
     void import("@tauri-apps/api/webview")
       .then((wv) =>
         wv.getCurrentWebview().onDragDropEvent((event) => {
@@ -2228,9 +2245,13 @@ export default function Playlist(props: {
         }),
       )
       .then((u) => {
-        unlisten = u;
+        if (disposed) u();
+        else unlisten = u;
       });
-    onCleanup(() => unlisten?.());
+    onCleanup(() => {
+      disposed = true;
+      unlisten?.();
+    });
   });
 
   // "+ Section": the new section covers the loop region when one is
