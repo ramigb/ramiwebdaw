@@ -496,3 +496,83 @@ test("playlist: duplicate, make unique, track op (live engine)", async ({
   await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
   await engine(page, { cmd: "new_project", args: {} });
 });
+
+test("pattern length can be set in Piano Roll and via Playlist lower-right corner while upper-right loops", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+  await engine(page, { cmd: "new_project", args: {} });
+  await page.goto("/");
+
+  const playlist = page.getByTestId("playlist");
+  await expect(playlist).toBeVisible();
+  const ticksPerPx = Number(await playlist.getAttribute("data-ticks-per-px"));
+  expect(ticksPerPx).toBeGreaterThan(0);
+  const px = (ticks: number) => ticks / ticksPerPx;
+
+  const clip = playlist
+    .locator(".pl-lane-clips [data-testid^='playlist-clip-'][data-start]")
+    .first();
+  await expect(clip).toHaveAttribute("data-len", String(TICKS_PER_BAR));
+  const clipId = (await clip.getAttribute("data-testid"))!.slice(
+    "playlist-clip-".length,
+  );
+
+  // 1. Open Piano Roll and change pattern length from 16 steps (1 bar) to 32 steps (2 bars).
+  await page.getByTestId("view-tab-piano").click();
+  const lenInput = page.getByTestId("piano-pattern-length-input");
+  await expect(lenInput).toHaveValue("16");
+  await expect(page.getByTestId("piano-pattern-bars")).toHaveText("1 bar");
+  await lenInput.fill("32");
+  await lenInput.press("Enter");
+  await expect(page.getByTestId("piano-pattern-bars")).toHaveText("2 bars");
+  await expect(
+    page.getByTestId("piano-ruler-bars").locator('li[data-bar="2"]'),
+  ).toBeAttached();
+
+  // Back in Playlist: the clip grew to 2 bars with no loop marks.
+  await page.getByTestId("view-tab-playlist").click();
+  await expect(clip).toHaveAttribute("data-len", String(2 * TICKS_PER_BAR));
+  await expect(clip.locator(".pl-loop-mark")).toHaveCount(0);
+
+  // 2. Drag the clip's lower-right corner out 1 bar → expands the pattern to 3 bars (no loop mark).
+  const patEdge = page.getByTestId(`playlist-clip-${clipId}-edge-r-pattern`);
+  const pb = (await patEdge.boundingBox())!;
+  await page.mouse.move(pb.x + pb.width / 2, pb.y + pb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    pb.x + pb.width / 2 + px(TICKS_PER_BAR),
+    pb.y + pb.height / 2,
+    { steps: 8 },
+  );
+  await page.mouse.up();
+  await expect(clip).toHaveAttribute("data-len", String(3 * TICKS_PER_BAR));
+  await expect(clip.locator(".pl-loop-mark")).toHaveCount(0);
+
+  // Confirm Piano Roll sees 48 steps / 3 bars.
+  await page.getByTestId("view-tab-piano").click();
+  await expect(lenInput).toHaveValue("48");
+  await expect(page.getByTestId("piano-pattern-bars")).toHaveText("3 bars");
+
+  // 3. Back in Playlist: drag the upper-right corner out 1 bar → loops the clip to 4 bars (1 loop mark), pattern stays 48 steps.
+  await page.getByTestId("view-tab-playlist").click();
+  const loopEdge = page.getByTestId(`playlist-clip-${clipId}-edge-r`);
+  const lb = (await loopEdge.boundingBox())!;
+  await page.mouse.move(lb.x + lb.width / 2, lb.y + lb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    lb.x + lb.width / 2 + px(TICKS_PER_BAR),
+    lb.y + lb.height / 2,
+    { steps: 8 },
+  );
+  await page.mouse.up();
+  await expect(clip).toHaveAttribute("data-len", String(4 * TICKS_PER_BAR));
+  await expect(clip.locator(".pl-loop-mark")).toHaveCount(1);
+
+  await page.getByTestId("view-tab-piano").click();
+  await expect(lenInput).toHaveValue("48");
+
+  await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+  await engine(page, { cmd: "new_project", args: {} });
+});

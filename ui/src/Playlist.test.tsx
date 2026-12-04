@@ -928,6 +928,76 @@ describe("playlist clip gestures", () => {
     );
   });
 
+  it("dragging a pattern clip's lower-right corner dispatches one set_pattern_length with resize_clips", async () => {
+    const transport = new FakeTransport();
+    const { clip, pattern } = await seedClip(transport);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+    const resizes = () => callsOf(spy, "set_pattern_length");
+
+    const edge = getByTestId(`playlist-clip-${clip}-edge-r-pattern`);
+    fireEvent.mouseDown(edge, { clientX: 90, button: 0 });
+    // dx = 96 px → one bar: pattern and clip grow from 1 bar to 2 bars.
+    fireEvent.mouseMove(window, { clientX: 186 });
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-clip-${clip}`).hasAttribute("data-preview"),
+      ).toBe(true),
+    );
+    // Growing the pattern must not show loop marks during preview.
+    expect(
+      getByTestId(`playlist-clip-${clip}`).querySelectorAll(".pl-loop-mark")
+        .length,
+    ).toBe(0);
+    expect(resizes()).toHaveLength(0);
+
+    fireEvent.mouseUp(window, { clientX: 186 });
+    expect(resizes()).toHaveLength(1);
+    expect(resizes()[0][0]).toEqual({
+      cmd: "set_pattern_length",
+      args: { pattern, length_ticks: 2 * BAR, resize_clips: true },
+    });
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-clip-${clip}`).getAttribute("data-len"),
+      ).toBe(String(2 * BAR)),
+    );
+    expect(
+      getByTestId(`playlist-clip-${clip}`).querySelectorAll(".pl-loop-mark")
+        .length,
+    ).toBe(0);
+  });
+
+  it("dragging a trimmed pattern clip's lower-right corner updates both pattern and clip in one tx", async () => {
+    const transport = new FakeTransport();
+    // Pattern is 1 bar (3840), clip is looped to 2 bars (7680).
+    const { clip, pattern } = await seedClip(transport, { len: 2 * BAR });
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const edge = getByTestId(`playlist-clip-${clip}-edge-r-pattern`);
+    fireEvent.mouseDown(edge, { clientX: 186, button: 0 });
+    // dx = 96 px → grows to 3 bars (11520).
+    fireEvent.mouseMove(window, { clientX: 282 });
+    fireEvent.mouseUp(window, { clientX: 282 });
+
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-clip-${clip}`).getAttribute("data-len"),
+      ).toBe(String(3 * BAR)),
+    );
+    expect(callsOf(spy, "begin_tx")).toHaveLength(1);
+    expect(callsOf(spy, "set_pattern_length")[0][0]).toEqual({
+      cmd: "set_pattern_length",
+      args: { pattern, length_ticks: 3 * BAR, resize_clips: true },
+    });
+    expect(callsOf(spy, "trim_clip")[0][0]).toEqual({
+      cmd: "trim_clip",
+      args: { clip, len: 3 * BAR },
+    });
+    expect(callsOf(spy, "end_tx")).toHaveLength(1);
+  });
+
   it("dragging a clip's left edge dispatches trim_clip with the new start", async () => {
     const transport = new FakeTransport();
     const { clip } = await seedClip(transport, { start: 2 * BAR, len: BAR });

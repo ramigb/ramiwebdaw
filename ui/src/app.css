@@ -1250,7 +1250,7 @@ button.browser-folder:hover {
 .pl-clip-link {
   position: absolute;
   top: 0;
-  right: 3px;
+  right: 10px;
   color: var(--accent);
   font-size: var(--text-xs);
   pointer-events: none;
@@ -1276,7 +1276,7 @@ button.browser-folder:hover {
  * that opens the stack popover under the clip. */
 .pl-clip-stack {
   position: absolute;
-  right: 3px;
+  right: 10px;
   bottom: 2px;
   min-width: 16px;
   height: 16px;
@@ -1317,6 +1317,69 @@ button.browser-folder:hover {
 
 .pl-clip-edge.edge-r {
   right: 0;
+}
+
+/* Pattern clips split the right edge into two 8 px corner grab zones:
+ * upper-right loops/trims the clip; lower-right resizes the pattern
+ * itself. Subtle corner brackets appear on hover so the two actions
+ * are immediately distinguishable. */
+.pl-clip-edge.edge-r-upper {
+  top: 0;
+  bottom: 50%;
+  right: 0;
+  width: 8px;
+}
+
+.pl-clip-edge.edge-r-upper::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-top: 2px solid var(--accent);
+  border-right: 2px solid var(--accent);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  pointer-events: none;
+}
+
+.pl-clip:hover .pl-clip-edge.edge-r-upper::after {
+  opacity: 0.45;
+}
+
+.pl-clip-edge.edge-r-upper:hover::after {
+  opacity: 1;
+}
+
+.pl-clip-edge.edge-r-pattern {
+  top: 50%;
+  bottom: 0;
+  right: 0;
+  width: 8px;
+  cursor: ew-resize;
+}
+
+.pl-clip-edge.edge-r-pattern::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 5px;
+  height: 5px;
+  border-right: 2px solid var(--text-primary);
+  border-bottom: 2px solid var(--text-primary);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  pointer-events: none;
+}
+
+.pl-clip:hover .pl-clip-edge.edge-r-pattern::after {
+  opacity: 0.45;
+}
+
+.pl-clip-edge.edge-r-pattern:hover::after {
+  opacity: 1;
 }
 
 .pl-loop-mark {
