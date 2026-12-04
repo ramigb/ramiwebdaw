@@ -63,7 +63,7 @@ import {
   Scissors,
 } from "lucide-solid";
 import { createPluginList, type InstalledPlugin } from "./PluginControls";
-import { dropAudioFiles, PATH_REF } from "./audioDrop";
+import { BatchImportError, dropAudioFiles, PATH_REF } from "./audioDrop";
 import { pickPaths } from "./pickPath";
 import { latestAudioId } from "./latestAudio";
 import ContextMenu, { type MenuItem, type MenuState } from "./ContextMenu";
@@ -631,9 +631,9 @@ export default function Browser(props: {
     );
   };
 
-  /** Import audio files onto a new audio track at bar 1 — the same
-   * one-undo-step transaction an OS file drop runs, with the label
-   * History should read. */
+  /** Import audio files onto new audio tracks at bar 1 (one track per
+   * file) — the same one-undo-step transaction an OS file drop runs,
+   * with the label History should read. */
   const importAudio = (paths: string[]) => {
     if (paths.every((p) => p.trim() === "")) return;
     const files = paths.filter((p) => /\.(wav|mp3)$/i.test(p));
@@ -646,13 +646,11 @@ export default function Browser(props: {
     }
     dropAudioFiles(props.transport, files, { tick: 0 }, "Import audio").then(
       () => {
-        const name =
-          files.length === 1
-            ? baseName(files[0])
-            : `${baseName(files[0])} and ${files.length - 1} more`;
         setImportError(null);
         setImportStatus(
-          `Imported ${name} onto a new audio track. Click Slicer to chop it.`,
+          files.length === 1
+            ? `Imported ${baseName(files[0])} onto a new audio track. Click Slicer to chop it.`
+            : `Imported ${files.length} audio tracks (${baseName(files[0])} and ${files.length - 1} more).`,
         );
         setImportPath("");
         // Audio exists now: any open "the Slicer needs a file" step
@@ -661,6 +659,27 @@ export default function Browser(props: {
         setSlicerError(null);
       },
       (e: unknown) => {
+        if (e instanceof BatchImportError) {
+          const failedNames = e.failed.map((f) => baseName(f.path));
+          const failedLabel =
+            failedNames.length === 1
+              ? failedNames[0]
+              : `${failedNames[0]} and ${failedNames.length - 1} more`;
+          if (e.imported > 0) {
+            setImportStatus(
+              `Imported ${e.imported} audio ${e.imported === 1 ? "track" : "tracks"}.`,
+            );
+            setSlicerRowOpen(false);
+            setSlicerError(null);
+          } else {
+            setImportStatus(null);
+          }
+          setImportError({
+            text: IMPORT_ERR(failedLabel),
+            detail: uiError("import the audio", e).detail,
+          });
+          return;
+        }
         setImportStatus(null);
         setImportError({
           text: IMPORT_ERR(baseName(files[0])),
@@ -1407,7 +1426,7 @@ export default function Browser(props: {
               Import Audio File
             </span>
             <span class="browser-dropzone-sub">
-              WAV or MP3, or drop one on the timeline
+              WAV or MP3 — select or drop one or more files
             </span>
           </button>
           <Show when={importFieldOpen()}>
