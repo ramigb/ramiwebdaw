@@ -739,6 +739,11 @@ export default function Playlist(props: {
   const [clipPreview, setClipPreview] = createSignal<
     Record<string, ClipPreview>
   >({});
+  // Pattern length override while dragging a pattern clip's lower-right
+  // corner: keeps loop marks and ClipNotes in sync before release.
+  const [patternLenPreview, setPatternLenPreview] = createSignal<
+    Record<string, number>
+  >({});
   // A released gesture keeps its preview until the mirror shows the
   // commit: clearing it on release re-rendered the stale mirror for one
   // round-trip, so the clip bounced back. Timeout = failure fallback.
@@ -748,6 +753,7 @@ export default function Playlist(props: {
     holding = false;
     holdGen++;
     setClipPreview({});
+    setPatternLenPreview({});
   };
   const holdClipPreview = () => {
     holding = true;
@@ -1983,7 +1989,10 @@ export default function Playlist(props: {
   const loopMarks = (clip: ClipView): number[] => {
     if (clip.kind !== "pattern" || clip.slot === undefined) return [];
     const pid = slotPattern(clip.slot);
-    const plen = pid !== undefined ? patterns()[pid]?.length_ticks : undefined;
+    const plen =
+      pid !== undefined
+        ? (patternLenPreview()[pid] ?? patterns()[pid]?.length_ticks)
+        : undefined;
     if (typeof plen !== "number" || plen <= 0) {
       return [];
     }
@@ -2672,6 +2681,152 @@ export default function Playlist(props: {
       if (!args) return dropClipPreview();
       holdClipPreview();
       run({ cmd: "trim_clip", args }, undefined, undefined, dropClipPreview);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+
+  // Lower-right corner press on a pattern clip: previews expanding or
+  // shrinking the pattern itself (and linked clips matching the old
+  // pattern length), committing ONE `set_pattern_length` (with
+  // `resize_clips: true`) on release.
+  const PATTERN_LEN_MIN = TICKS_PER_STEP;
+  const PATTERN_LEN_MAX = 1024 * TICKS_PER_STEP;
+  const onPatternEdgeMouseDown = (e: MouseEvent, clip: ClipView) => {
+    if (e.button !== 0 || readOnly()) return;
+    if (clip.kind !== "pattern" || clip.slot === undefined) return;
+    const pid = slotPattern(clip.slot);
+    if (pid === undefined) return;
+    const oldPatLen = patterns()[pid]?.length_ticks;
+    if (typeof oldPatLen !== "number" || oldPatLen <= 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    rootEl?.focus();
+    const orig = { ...clip };
+    const origEnd = orig.start + orig.len;
+    const startX = e.clientX;
+    const linkedSameLen: ClipView[] = [];
+    for (const t of tracks()) {
+      for (const c of t.clips) {
+        if (
+          c.id !== orig.id &&
+          c.kind === "pattern" &&
+          c.slot !== undefined &&
+          slotPattern(c.slot) === pid &&
+          c.len === oldPatLen
+        ) {
+          linkedSameLen.push({ ...c });
+        }
+      }
+    }
+    let moved = false;
+    let nextLen = orig.len;
+    const move = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      if (!moved && Math.abs(dx) < DRAG_PX) return;
+      moved = true;
+      const dxTicks = dx * ticksPerPx();
+      const targetEnd =
+        snap() === "off" ? origEnd + dxTicks : snapTick(origEnd + dxTicks);
+      const minLen = Math.max(
+        PATTERN_LEN_MIN,
+        snap() === "off" ? TICKS_PER_STEP : minClipLen(),
+      );
+      const rawLen = Math.max(minLen, targetEnd - orig.start);
+      nextLen = Math.max(
+        PATTERN_LEN_MIN,
+        Math.min(
+          PATTERN_LEN_MAX,
+          Math.round(rawLen / TICKS_PER_STEP) * TICKS_PER_STEP,
+        ),
+      );
+      holdGen++;
+      holding = false;
+      const previews: Record<string, ClipPreview> = {
+        [orig.id]: { start: orig.start, len: nextLen },
+      };
+      for (const c of linkedSameLen) {
+        previews[c.id] = { start: c.start, len: nextLen };
+      }
+      setClipPreview(previews);
+      setPatternLenPreview({ [pid]: nextLen });
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      if (!moved) return;
+      if (nextLen === oldPatLen && nextLen === orig.len) {
+        return dropClipPreview();
+      }
+      holdClipPreview();
+      if (orig.len === oldPatLen) {
+        run(
+          {
+            cmd: "set_pattern_length",
+            args: {
+              pattern: pid,
+              length_ticks: nextLen,
+              resize_clips: true,
+            },
+          },
+          undefined,
+          undefined,
+          dropClipPreview,
+        );
+      } else {
+        const t = props.transport;
+        void (async () => {
+          let inTx = false;
+          try {
+            const tx = await t.dispatch({
+              cmd: "begin_tx",
+              args: { label: "Resize pattern" },
+            });
+            if (!tx.ok) {
+              setError(uiError(actionForCmd("set_pattern_length"), tx.error));
+              dropClipPreview();
+              return;
+            }
+            inTx = true;
+            if (nextLen !== oldPatLen) {
+              const r1 = await t.dispatch({
+                cmd: "set_pattern_length",
+                args: {
+                  pattern: pid,
+                  length_ticks: nextLen,
+                  resize_clips: true,
+                },
+              });
+              if (!r1.ok) {
+                setError(
+                  uiError(actionForCmd("set_pattern_length"), r1.error),
+                );
+                dropClipPreview();
+                return;
+              }
+            }
+            if (nextLen !== orig.len) {
+              const r2 = await t.dispatch({
+                cmd: "trim_clip",
+                args: { clip: orig.id, len: nextLen },
+              });
+              if (!r2.ok) {
+                setError(uiError(actionForCmd("trim_clip"), r2.error));
+                dropClipPreview();
+                return;
+              }
+            }
+            setError(null);
+          } catch (err) {
+            setError(uiError(actionForCmd("set_pattern_length"), err));
+            dropClipPreview();
+          } finally {
+            if (inTx) {
+              await t.dispatch({ cmd: "end_tx", args: {} }).catch(() => {});
+            }
+          }
+        })();
+      }
     };
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
@@ -3894,7 +4049,7 @@ export default function Playlist(props: {
                             title={
                               clip.kind === "audio"
                                 ? `${clipName(clip)} — audio clip: click to select, drag to move (also onto another audio track), drag an edge to trim, Alt+click to split.`
-                                : `${clipName(clip)} — click to select, drag to move (also onto another track), drag an edge to trim, Alt+click to split, double-click to edit in Steps or Piano.`
+                                : `${clipName(clip)} — click to select, drag to move (also onto another track), drag upper-right to loop/trim, lower-right to resize pattern, Alt+click to split, double-click to edit in Steps or Piano.`
                             }
                             onMouseDown={(e) => onClipMouseDown(e, clip)}
                             onDblClick={(e) => onClipDblClick(e, clip, track)}
@@ -3944,6 +4099,15 @@ export default function Playlist(props: {
                                 slotId={clip.slot ?? ""}
                                 lenTicks={() => shown().len}
                                 offsetTicks={clip.offset ?? 0}
+                                patternLenOverride={() => {
+                                  const pid =
+                                    clip.slot !== undefined
+                                      ? slotPattern(clip.slot)
+                                      : undefined;
+                                  return pid !== undefined
+                                    ? patternLenPreview()[pid]
+                                    : undefined;
+                                }}
                               />
                             </Show>
                             <Show
@@ -4037,12 +4201,39 @@ export default function Playlist(props: {
                               title="Trim the clip's left edge — drag to move the start; kept notes keep their timing."
                               onMouseDown={(e) => onEdgeMouseDown(e, clip, "l")}
                             />
-                            <span
-                              class="pl-clip-edge edge-r"
-                              data-testid={`playlist-clip-${clip.id}-edge-r`}
-                              title="Trim the clip's right edge — drag to change the length; the pattern loops past the end."
-                              onMouseDown={(e) => onEdgeMouseDown(e, clip, "r")}
-                            />
+                            <Show
+                              when={
+                                clip.kind === "pattern" &&
+                                clip.slot !== undefined
+                              }
+                              fallback={
+                                <span
+                                  class="pl-clip-edge edge-r"
+                                  data-testid={`playlist-clip-${clip.id}-edge-r`}
+                                  title="Trim the clip's right edge — drag to change the length."
+                                  onMouseDown={(e) =>
+                                    onEdgeMouseDown(e, clip, "r")
+                                  }
+                                />
+                              }
+                            >
+                              <span
+                                class="pl-clip-edge edge-r edge-r-upper"
+                                data-testid={`playlist-clip-${clip.id}-edge-r`}
+                                title="Loop / trim clip (upper-right) — drag to change clip length; the pattern loops past its end."
+                                onMouseDown={(e) =>
+                                  onEdgeMouseDown(e, clip, "r")
+                                }
+                              />
+                              <span
+                                class="pl-clip-edge edge-r-pattern"
+                                data-testid={`playlist-clip-${clip.id}-edge-r-pattern`}
+                                title="Resize pattern length (lower-right) — drag to expand or shrink the pattern itself (and its linked clips)."
+                                onMouseDown={(e) =>
+                                  onPatternEdgeMouseDown(e, clip)
+                                }
+                              />
+                            </Show>
                           </div>
                         );
                       }}
@@ -4742,6 +4933,7 @@ function ClipNotes(props: {
   slotId: string;
   lenTicks: Accessor<number>;
   offsetTicks: number;
+  patternLenOverride?: Accessor<number | undefined>;
 }) {
   const rects = createMemo(() => {
     const proj = props.context()?.project;
@@ -4749,7 +4941,7 @@ function ClipNotes(props: {
     const pid = slot?.variants?.[slot.active ?? 0];
     const pat = pid ? proj?.patterns?.[pid] : undefined;
     const notes = pat?.notes;
-    const patLen = pat?.length_ticks ?? 0;
+    const patLen = props.patternLenOverride?.() ?? pat?.length_ticks ?? 0;
     const clipLen = props.lenTicks();
     if (!notes || notes.length === 0 || patLen <= 0 || clipLen <= 0) {
       return [];

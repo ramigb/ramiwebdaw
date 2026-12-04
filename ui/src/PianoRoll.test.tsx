@@ -1198,6 +1198,58 @@ describe("Piano view", () => {
       expect(bars.querySelector('li[data-bar="2"]')).not.toBeNull(),
     );
   });
+
+  it("sets the pattern length in steps via set_pattern_length and shows bar count", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    const input = getByTestId(
+      "piano-pattern-length-input",
+    ) as HTMLInputElement;
+    expect(input.value).toBe("16");
+    expect(getByTestId("piano-pattern-bars").textContent).toBe("1 bar");
+
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.change(input, { target: { value: "32" } });
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_pattern_length",
+      args: { pattern: patternId, length_ticks: 7680, resize_clips: true },
+    });
+    await waitFor(() =>
+      expect(getByTestId("piano-pattern-bars").textContent).toBe("2 bars"),
+    );
+    await waitFor(() =>
+      expect(
+        getByTestId("piano-ruler-bars").querySelector('li[data-bar="2"]'),
+      ).not.toBeNull(),
+    );
+
+    // Invalid step count reverts the field to the mirror value and surfaces an error.
+    fireEvent.change(input, { target: { value: "0" } });
+    await waitFor(() => expect(input.value).toBe("32"));
+    expect(getByTestId("piano-error").textContent).toBeTruthy();
+  });
+
+  it("typing Backspace inside the pattern length input does not delete selected notes", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    const added = await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 60, start: 0, len: 240, vel: 0.8 }],
+      },
+    });
+    expect(added.ok).toBe(true);
+    await waitFor(() =>
+      expect(getByTestId("piano-count").textContent).toBe("1 note"),
+    );
+    // Select all notes via Ctrl+A on the root, then press Backspace inside the length input.
+    fireEvent.keyDown(getByTestId("piano-roll"), { key: "a", ctrlKey: true });
+    expect(
+      (getByTestId("piano-delete") as HTMLButtonElement).disabled,
+    ).toBe(false);
+    const input = getByTestId("piano-pattern-length-input");
+    fireEvent.keyDown(input, { key: "Backspace" });
+    expect(getByTestId("piano-count").textContent).toBe("1 note");
+  });
 });
 
 describe("piano multiplayer presence", () => {

@@ -703,6 +703,13 @@ export default function PianoRoll(props: {
   });
 
   const patternLen = () => pattern()?.length_ticks ?? 0;
+  const patternSteps = () => Math.max(1, Math.round(patternLen() / STEP_TICKS));
+  const patternBarsLabel = () => {
+    const bars = patternLen() / BAR_TICKS;
+    if (!Number.isFinite(bars) || bars <= 0) return "";
+    const rounded = Math.round(bars * 100) / 100;
+    return `${rounded} ${rounded === 1 ? "bar" : "bars"}`;
+  };
 
   /** Mirror notes with any in-flight gesture preview applied. */
   // Notes whose gestures sound now (performance on); drawn with a violet edge.
@@ -1914,7 +1921,8 @@ export default function PianoRoll(props: {
     const typing =
       e.target instanceof HTMLElement &&
       e.target.closest("input, select, textarea, [contenteditable='true']") !== null;
-    if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (typing) return;
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
       const key = e.key.toLowerCase();
       if (key === "v") {
         e.preventDefault();
@@ -2480,6 +2488,48 @@ export default function PianoRoll(props: {
           <span class="piano-title" data-testid="piano-pattern-name">
             {pattern()?.name}
           </span>
+          <label class="piano-field">
+            Steps
+            <input
+              data-testid="piano-pattern-length-input"
+              type="number"
+              min={1}
+              max={1024}
+              step={1}
+              value={patternSteps()}
+              title="Pattern length in 16th-note steps (1–1024; 16 is one bar)."
+              onChange={(e) => {
+                const pid = patternId();
+                if (pid === undefined) return;
+                const input = e.currentTarget;
+                const revert = () => {
+                  input.value = String(patternSteps());
+                };
+                const raw = Number(input.value);
+                if (!Number.isFinite(raw)) {
+                  revert();
+                  return;
+                }
+                run(
+                  {
+                    cmd: "set_pattern_length",
+                    args: {
+                      pattern: pid,
+                      length_ticks: Math.round(raw) * STEP_TICKS,
+                      // Growing the pattern grows its playlist clips
+                      // in the same commit, so the new steps sound.
+                      resize_clips: true,
+                    },
+                  },
+                  undefined,
+                  revert,
+                );
+              }}
+            />
+            <span class="piano-value" data-testid="piano-pattern-bars">
+              {patternBarsLabel()}
+            </span>
+          </label>
           <span class="piano-tools" role="group" aria-label="Piano tools">
             <button
               type="button"
