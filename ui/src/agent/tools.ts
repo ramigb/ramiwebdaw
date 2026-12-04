@@ -45,6 +45,7 @@ export const HIDDEN_TOOLS = new Set([
   "new_project",
   "open_project",
   "add_chat_message",
+  "clear_chat",
   "get_mcp_server",
   "set_mcp_server",
   // Letting a peer's native code run is the user's decision.
@@ -234,14 +235,64 @@ async function runTool(
   }
 }
 
+/** Calls `f` with the name of every `"$ref":"#/$defs/<name>"` in `v`. */
+const eachRef = (v: unknown, f: (name: string) => void): void => {
+  if (typeof v !== "object" || v === null) return;
+  const ref = (v as { $ref?: unknown }).$ref;
+  if (typeof ref === "string") f(ref.replace("#/$defs/", ""));
+  Object.values(v).forEach((x) => eachRef(x, f));
+};
+
+/**
+ * What the model sees for one tool, same as the MCP tool list: the
+ * summary paragraph plus its `Example:`, and only the `$defs` the schema
+ * uses. The full text stays reachable through `describe_tool`. Cuts the
+ * per-request tool payload from ~420 KB to ~120 KB.
+ */
+export function modelToolDef(def: ToolDef): ToolDef {
+  const paras = def.description.split("\n\n");
+  const example = [...paras].reverse().find((p) => p.startsWith("Example:"));
+  const description =
+    example !== undefined && example !== paras[0]
+      ? `${paras[0]}\n\n${example}`
+      : paras[0];
+  const { $defs, ...schema } = def.input_schema as {
+    $defs?: Record<string, unknown>;
+  } & Record<string, unknown>;
+  if ($defs === undefined) return { ...def, description };
+  const used = new Set<string>();
+  const todo: unknown[] = [schema];
+  while (todo.length > 0) {
+    eachRef(todo.pop(), (name) => {
+      if (!used.has(name)) {
+        used.add(name);
+        todo.push($defs[name]);
+      }
+    });
+  }
+  const kept = Object.fromEntries(
+    Object.entries($defs).filter(([k]) => used.has(k)),
+  );
+  return {
+    ...def,
+    description,
+    input_schema: used.size > 0 ? { ...schema, $defs: kept } : schema,
+  };
+}
+
+/** The tool definitions the in-app agent sends: visible tools, slimmed. */
+export const modelToolDefs = (toolsJson: ToolsJson): ToolDef[] =>
+  toolsJson.tools
+    .filter((d) => !HIDDEN_TOOLS.has(d.name))
+    .map(modelToolDef);
+
 export function buildTools(
   toolsJson: ToolsJson,
   transport: Transport,
   hooks: ToolHooks = {},
 ): ToolSet {
   const tools: ToolSet = {};
-  for (const def of toolsJson.tools) {
-    if (HIDDEN_TOOLS.has(def.name)) continue;
+  for (const def of modelToolDefs(toolsJson)) {
     const spectrogram = def.name === SPECTROGRAM_TOOL;
     const listen = def.name === LISTEN_TOOL;
     tools[def.name] = tool({

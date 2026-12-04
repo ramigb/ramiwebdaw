@@ -29,7 +29,7 @@ const STDERR_TAIL: usize = 2000;
 /// Tools the in-app agent never sees (ui/src/agent/tools.ts HIDDEN_TOOLS;
 /// a vitest drift test keeps them equal): the tx is the panel's, the MCP
 /// token must not reach a provider, a peer's plugin needs the user's click.
-pub const HIDDEN_TOOLS: [&str; 10] = [
+pub const HIDDEN_TOOLS: [&str; 11] = [
     "begin_tx",
     "end_tx",
     "undo",
@@ -37,6 +37,7 @@ pub const HIDDEN_TOOLS: [&str; 10] = [
     "new_project",
     "open_project",
     "add_chat_message",
+    "clear_chat",
     "get_mcp_server",
     "set_mcp_server",
     "allow_plugin",

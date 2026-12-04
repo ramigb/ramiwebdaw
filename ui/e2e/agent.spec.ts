@@ -212,6 +212,17 @@ test("agent boom-bap: Ctrl+K → scripted hero3 → beat appears → one Ctrl+Z 
   await expect(page.getByTestId("agent-message")).toHaveCount(2);
   await expect(reply).toContainText("Laid down a boom-bap");
 
+  // The context gauge shows real token use after a turn; details open inline.
+  await page.getByTestId("agent-context-toggle").click();
+  await expect(page.getByTestId("agent-context-details")).toContainText("Chat (2 messages)");
+  await page.getByTestId("agent-panel").screenshot({ path: "test-results/screens/agent/context.png" });
+  // "Clear chat" (same as /clear) empties the chat in the core; the beat's undo stays.
+  await page.getByTestId("agent-clear").click();
+  await expect(page.getByTestId("agent-message")).toHaveCount(0);
+  await expect(page.getByTestId("agent-empty")).toBeVisible();
+  const chat = (await engine(page, { query: "get_chat", args: {} })) as { messages: unknown[] };
+  expect(chat.messages).toHaveLength(0);
+
   // Leave the shared engine as found — fresh default project — so
   // later specs see their clean slate.
   await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});

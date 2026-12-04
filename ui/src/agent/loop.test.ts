@@ -270,6 +270,14 @@ describe("runTurn", () => {
       ok: true,
       chip: "Set tempo to 120 BPM",
     });
+    // Context = the last request's input; the totals add both requests.
+    expect(events).toContainEqual({
+      type: "usage",
+      contextTokens: 10,
+      inputTokens: 20,
+      cachedTokens: 0,
+      outputTokens: 10,
+    });
   });
 
   it("injects the project context at the top of the user message", async () => {

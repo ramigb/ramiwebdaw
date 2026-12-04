@@ -50,11 +50,22 @@ import {
 } from "./keys";
 import type { Transport } from "./transport";
 import { uiError, type UiError } from "./uiError";
-import { ArrowUp, Check, LoaderCircle, Play, SlidersHorizontal, Square, X } from "lucide-solid";
+import { ArrowUp, Check, Eraser, Gauge, LoaderCircle, Play, SlidersHorizontal, Square, X } from "lucide-solid";
+import toolsJsonData from "./gen/tools.json" with { type: "json" };
+import { modelToolDefs, type ToolsJson } from "./agent/tools";
 import { BuddyFace } from "./AgentBuddy";
 import { agentDid, idsIn, setAgentBusy } from "./agentActivity";
 
 const SCRIPTED_PROVIDER_ID = "scripted";
+/** Size of the tool list the model gets each request (MCP sends CLI agents the same slim shape). */
+const TOOLS_CHARS = JSON.stringify(modelToolDefs(toolsJsonData as ToolsJson)).length;
+// shortcut: ~4 characters per token, fine for a gauge; real counts arrive after a turn.
+const estTokens = (chars: number) => Math.round(chars / 4);
+const fmtTokens = (n: number) =>
+  n >= 1000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k` : String(n);
+
+/** Token use the provider reported for the last turn (see AgentEvent "usage"). */
+type TurnUsage = Omit<Extract<AgentEvent, { type: "usage" }>, "type">;
 const CHAT_MAX_CHIPS = 50;
 const CHAT_CHIP_MAX_CHARS = 160;
 
@@ -323,9 +334,38 @@ export default function AgentPanel(props: {
     });
   };
 
+  const [usage, setUsage] = createSignal<TurnUsage | null>(null);
+  const [contextOpen, setContextOpen] = createSignal(false);
+  const chatChars = () => messages().reduce((n, m) => n + m.text.length, 0);
+  const systemChars = () =>
+    (props.studio?.() ? systemPrompt + STUDIO_UI_PROMPT : systemPrompt).length;
+  /** Estimated tokens the next request starts with (before the project snapshot). */
+  const contextEstimate = () =>
+    estTokens(systemChars() + chatChars() + TOOLS_CHARS);
+
+  /** `/clear` and the Clear button: empty the chat so the next turn starts fresh. */
+  const clearChat = async () => {
+    if (running() || props.readOnly?.()) return;
+    setError(null);
+    try {
+      const r = await props.transport.dispatch({ cmd: "clear_chat", args: {} });
+      if (!r.ok) {
+        setError(uiError("clear the chat", r.error));
+        return;
+      }
+      setPrompt("");
+      setUsage(null);
+    } catch (e) {
+      setError(uiError("clear the chat", e));
+    } finally {
+      refreshChat();
+    }
+  };
+
   const send = async () => {
     const text = prompt().trim();
     if (text === "" || running() || props.readOnly?.()) return;
+    if (text === "/clear") return clearChat();
     const system = props.studio?.() ? systemPrompt + STUDIO_UI_PROMPT : systemPrompt;
     setError(null);
     try {
@@ -377,6 +417,8 @@ export default function AgentPanel(props: {
           if (e.ok) agentDid(e.chip, callIds.get(e.id));
         } else if (e.type === "error") {
           setError(uiError("run the agent", e.message));
+        } else if (e.type === "usage") {
+          setUsage(e);
         }
       };
       try {
@@ -824,7 +866,53 @@ export default function AgentPanel(props: {
           </button>
         </Show>
       </form>
-      <p class="agent-hint">{props.readOnly?.() ? "Return to the current session to chat." : "Enter sends · Shift+Enter new line · Ctrl+Z undoes a whole reply"}</p>
+      <p class="agent-hint">{props.readOnly?.() ? "Return to the current session to chat." : "Enter sends · /clear starts fresh · Ctrl+Z undoes a reply"}</p>
+      <div class="agent-context" data-testid="agent-context">
+        <button
+          type="button"
+          class="agent-context-toggle"
+          data-testid="agent-context-toggle"
+          aria-expanded={contextOpen()}
+          title="How much the agent has to read each time it answers. Click for details."
+          onClick={() => setContextOpen((o) => !o)}
+        >
+          <Gauge />
+          Context {usage()?.contextTokens
+            ? `${fmtTokens(usage()!.contextTokens!)} tokens`
+            : `~${fmtTokens(contextEstimate())} tokens`}
+        </button>
+        <button
+          type="button"
+          class="agent-context-clear"
+          data-testid="agent-clear"
+          disabled={running() || props.readOnly?.() === true || messages().length === 0}
+          title="Delete this chat so the agent starts fresh (same as typing /clear). Your project is not changed."
+          onClick={() => void clearChat()}
+        >
+          <Eraser />
+          Clear chat
+        </button>
+      </div>
+      <Show when={contextOpen()}>
+        <dl class="agent-context-details" data-testid="agent-context-details">
+          <dt>Instructions</dt>
+          <dd>~{fmtTokens(estTokens(systemChars()))}</dd>
+          <dt>Tools</dt>
+          <dd>~{fmtTokens(estTokens(TOOLS_CHARS))}</dd>
+          <dt>Chat ({messages().length} messages)</dt>
+          <dd>~{fmtTokens(estTokens(chatChars()))}</dd>
+          <Show when={usage()?.inputTokens ? usage() : undefined}>
+            {(u) => (
+              <>
+                <dt>Last reply read</dt>
+                <dd>{u().inputTokens !== undefined ? fmtTokens(u().inputTokens!) : "?"} in{u().cachedTokens ? ` (${fmtTokens(u().cachedTokens!)} cached)` : ""}</dd>
+                <dt>Last reply wrote</dt>
+                <dd>{u().outputTokens !== undefined ? fmtTokens(u().outputTokens!) : "?"} out</dd>
+              </>
+            )}
+          </Show>
+        </dl>
+      </Show>
       <Show when={error() !== null}>
         <p
           class="field-error"

@@ -2661,6 +2661,36 @@ input[type="password"]:focus {
   text-align: center;
 }
 
+/* Context gauge + Clear chat under the composer; details expand inline. */
+.agent-context {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.agent-context button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-1);
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+.agent-context button:hover:not(:disabled) { color: var(--text-primary); }
+.agent-context button:disabled { opacity: 0.5; cursor: default; }
+.agent-context svg { width: 12px; height: 12px; }
+.agent-context-details {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px var(--space-2);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+.agent-context-details dd { margin: 0; text-align: right; color: var(--text-secondary); }
+
 /* Settings (docked full-center view inside .main-view): spacious
  * 2-column card layout with custom toggle switches and sliders. */
 .settings-panel {

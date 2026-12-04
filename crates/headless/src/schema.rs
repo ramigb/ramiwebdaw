@@ -294,6 +294,7 @@ mod tests {
                 "audition_note",
                 "preview_param",
                 "add_chat_message",
+                "clear_chat",
                 "show",
                 "select",
                 "create_invite",
