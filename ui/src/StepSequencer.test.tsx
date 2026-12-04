@@ -635,6 +635,64 @@ describe("step sequencer", () => {
     expect(utils.queryByTestId("pad-strip")).toBeNull();
   });
 
+  it("pad row mute and solo buttons dispatch update_pad and dim silenced rows", async () => {
+    const transport = new FakeTransport();
+    const { track_id } = await dispatch(transport, {
+      cmd: "add_track",
+      args: { kind: "instrument", preset: "starter_kit" },
+    });
+    const { pattern_id } = await dispatch(transport, {
+      cmd: "create_pattern",
+      args: { track: track_id },
+    });
+    await dispatch(transport, {
+      cmd: "add_pattern_clip",
+      args: { track: track_id, pattern: pattern_id, start: 0 },
+    });
+    await dispatch(transport, {
+      cmd: "show",
+      args: { view: "steps", target: pattern_id },
+    });
+    const utils = render(() => <App transport={transport} />);
+    const muteKick = await waitFor(() => utils.getByTestId("pad-mute-36"));
+    const soloKick = utils.getByTestId("pad-solo-36");
+    const spy = vi.spyOn(transport, "dispatch");
+
+    // Mute kick (key 36): kick row dims, snare (key 38) stays undimmed.
+    fireEvent.click(muteKick);
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cmd: "update_pad",
+        args: expect.objectContaining({ track: track_id, mute: true }),
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        utils.getByTestId("step-row-36").classList.contains("dimmed"),
+      ).toBe(true),
+    );
+    expect(
+      utils.getByTestId("step-row-38").classList.contains("dimmed"),
+    ).toBe(false);
+
+    // Unmute kick and solo kick: kick undimmed, snare dimmed.
+    fireEvent.click(utils.getByTestId("pad-mute-36"));
+    await waitFor(() =>
+      expect(
+        utils.getByTestId("step-row-36").classList.contains("dimmed"),
+      ).toBe(false),
+    );
+    fireEvent.click(utils.getByTestId("pad-solo-36"));
+    await waitFor(() =>
+      expect(
+        utils.getByTestId("step-row-38").classList.contains("dimmed"),
+      ).toBe(true),
+    );
+    expect(
+      utils.getByTestId("step-row-36").classList.contains("dimmed"),
+    ).toBe(false);
+  });
+
   it("with a track but no pattern the button adds a pattern and its clip at bar 1", async () => {
     const transport = new FakeTransport();
     const { track_id } = await dispatch(transport, {

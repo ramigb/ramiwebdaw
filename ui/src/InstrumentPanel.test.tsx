@@ -440,6 +440,32 @@ describe("instrument panel", () => {
     );
   });
 
+  it("pad strip mute and solo buttons dispatch update_pad and reflect state", async () => {
+    const { transport, trackId, getByTestId } =
+      await renderProject("starter_kit");
+    const { pad } = await getKitPad(transport, KICK);
+    await waitFor(() => getByTestId("pad-mute"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(getByTestId("pad-mute"));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "update_pad",
+      args: { track: trackId, pad: pad!.id, mute: true },
+    });
+    await waitFor(() =>
+      expect(getByTestId("pad-mute").getAttribute("aria-pressed")).toBe("true"),
+    );
+
+    fireEvent.click(getByTestId("pad-solo"));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "update_pad",
+      args: { track: trackId, pad: pad!.id, solo: true },
+    });
+    await waitFor(() =>
+      expect(getByTestId("pad-solo").getAttribute("aria-pressed")).toBe("true"),
+    );
+  });
+
   it("pad strip row length dispatches set_row_length", async () => {
     const { transport, patternId, getByTestId, queryAllByTestId } =
       await renderProject("starter_kit");

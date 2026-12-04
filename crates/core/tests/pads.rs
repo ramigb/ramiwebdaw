@@ -84,6 +84,8 @@ impl PadOpts {
             release_ms: self.release_ms,
             choke: self.choke,
             mode: self.mode,
+            mute: None,
+            solo: None,
         }
     }
 
@@ -104,6 +106,8 @@ impl PadOpts {
             release_ms: self.release_ms,
             choke: self.choke,
             mode: self.mode,
+            mute: None,
+            solo: None,
         }
     }
 }

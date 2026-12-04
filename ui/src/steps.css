@@ -2,26 +2,93 @@
  * only — shared chrome (.iparam, .icon-btn, .seq-cell base, labels)
  * stays in app.css. Theme tokens only, 4 px grid, one control height. */
 
-/* A kit row's pad name is a button with no chrome: it reads like the
- * old label, and pressing it selects the pad for the strip. */
-.step-row-label.pad-name {
+/* A kit row's pad header holds the pad name + compact M/S buttons
+ * inside the shared label gutter so beat numbers stay aligned. */
+.step-grid {
+  --step-label-w: 136px;
+}
+
+.pad-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+
+.pad-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 0;
   border: 0;
   border-radius: 0;
   min-height: 0;
   background: none;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
   justify-content: flex-start;
   text-align: left;
 }
 
-.step-row-label.pad-name:hover:not(:disabled) {
+.pad-name:hover:not(:disabled) {
   border-color: transparent;
   color: var(--text-primary);
 }
 
-.step-row-label.pad-name.selected {
+.pad-name.selected {
   color: var(--accent);
   font-weight: 600;
+}
+
+.pad-ms {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.pad-ms .ms-btn {
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  border-radius: var(--radius-1);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.pad-ms .ms-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--border-strong, var(--text-muted));
+}
+
+.pad-ms .ms-btn.mute.active,
+.pad-ms .ms-btn.mute[aria-pressed="true"] {
+  background: var(--danger, #f87171);
+  border-color: var(--danger, #f87171);
+  color: var(--bg-0);
+}
+
+.pad-ms .ms-btn.solo.active,
+.pad-ms .ms-btn.solo[aria-pressed="true"] {
+  background: var(--warn, #fbbf24);
+  border-color: var(--warn, #fbbf24);
+  color: var(--bg-0);
+}
+
+.step-row.dimmed .step-cells,
+.step-row.dimmed .pad-name {
+  opacity: 0.4;
+}
+
+.quick-pad-btn.dimmed {
+  opacity: 0.4;
 }
 
 .step-row.pad-selected {

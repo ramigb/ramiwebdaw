@@ -221,3 +221,124 @@ fn mute_and_solo_gate_the_render() {
     assert_hits(&x, &A_HIT_TICKS, &[], "(d) unmute/unsolo A");
     assert_hits(&x, &B_HIT_TICKS, &[], "(d) unmute/unsolo B");
 }
+
+#[test]
+fn solo_silences_already_sounding_audio_track_mid_playback() {
+    use rdaw_core::{AudioFile, Clip, Take, TrackKind, TrackRole};
+    use rdaw_engine::{compile_with_audio, Engine};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    // Build a project with an audio track (1-second steady 440 Hz tone)
+    // and a silent instrument track B. Start playback so the audio clip
+    // is actively sounding, then solo track B mid-playback — track A's
+    // already-sounding audio voice must go silent immediately, and resume
+    // when B is unsoloed.
+    let mut core = Core::new_empty();
+    let track_b = core
+        .dispatch(
+            Command::AddTrack {
+                kind: "instrument".into(),
+                instrument_preset: Some("synth_basic".into()),
+                name: Some("Synth B".into()),
+                index: None,
+            },
+            user(),
+        )
+        .expect("add_track")
+        .value["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut proj = core.project();
+    let audio_buf: Arc<[f32]> = (0..SR as usize)
+        .map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / SR as f32).sin() * 0.5)
+        .collect::<Vec<_>>()
+        .into();
+    proj.audio.insert(
+        "aud1".into(),
+        AudioFile {
+            id: "aud1".into(),
+            name: "tone".into(),
+            hash: "h_tone".into(),
+            sample_rate: SR,
+            channels: 1,
+            frames: SR as u64,
+            derived_from: None,
+            order: 0,
+        },
+    );
+    proj.tracks.insert(
+        0,
+        rdaw_core::Track {
+            id: "aud_tr".into(),
+            name: "Audio A".into(),
+            kind: TrackKind::Audio {
+                arm: false,
+                monitor: false,
+            },
+            clips: vec![Clip::AudioClip {
+                id: "ac1".into(),
+                takes: vec![Take {
+                    audio: "aud1".into(),
+                    src_offset_sec: 0.0,
+                }],
+                active: 0,
+                start: 0,
+                len: 3840,
+                gain_db: 0.0,
+                fade_in: 0,
+                fade_out: 0,
+                fade_curve: "linear".into(),
+                muted: false,
+            }],
+            mute: false,
+            solo: false,
+            color: 0,
+            role: TrackRole::default(),
+            strip: rdaw_core::Strip::default(),
+            automation: Vec::new(),
+        },
+    );
+    let mut audio_map = HashMap::new();
+    audio_map.insert("h_tone".to_string(), audio_buf);
+
+    let mut engine = Engine::new(SR);
+    engine.set_project(Arc::new(compile_with_audio(&proj, SR, &audio_map)));
+    engine.play();
+
+    // Render 2 blocks (1024 frames): Audio A must be sounding.
+    let mut buf = vec![0.0f32; 512 * 2];
+    engine.process(&mut buf);
+    engine.process(&mut buf);
+    let peak_before = buf.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+    assert!(
+        peak_before > 0.2,
+        "audio track must be sounding before solo: {peak_before}"
+    );
+
+    // Solo track B while playback is running: Audio A must go completely silent!
+    let mut soloed = proj.clone();
+    for t in &mut soloed.tracks {
+        if t.id == track_b {
+            t.solo = true;
+        }
+    }
+    engine.set_project(Arc::new(compile_with_audio(&soloed, SR, &audio_map)));
+    engine.process(&mut buf);
+    let peak_soloed = buf.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+    assert_eq!(
+        peak_soloed, 0.0,
+        "non-soloed audio track must be completely silent when another track is soloed"
+    );
+
+    // Unsolo track B while still mid-clip: Audio A must resume immediately!
+    engine.set_project(Arc::new(compile_with_audio(&proj, SR, &audio_map)));
+    engine.process(&mut buf);
+    let peak_after = buf.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+    assert!(
+        peak_after > 0.2,
+        "audio track must resume after unsolo: {peak_after}"
+    );
+}

@@ -454,6 +454,8 @@ fn update_pad_on_synth_track_errors_listing_kit_tracks() {
                 release_ms: None,
                 choke: None,
                 mode: None,
+                mute: None,
+                solo: None,
             },
             user(),
         )

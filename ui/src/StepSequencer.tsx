@@ -67,6 +67,8 @@ const SLICER_ROOT_DEFAULT = 36;
  * pads (slices are moved with `set_slice_markers`). */
 interface PadRef {
   id: string;
+  mute: boolean;
+  solo: boolean;
 }
 
 interface RowView {
@@ -130,11 +132,12 @@ function parseRows(
       ) {
         return [];
       }
+      const rec = p as { sample?: unknown; mute?: unknown; solo?: unknown };
       return [
         {
           key,
-          label: padLabel((p as { sample?: unknown }).sample, audio),
-          pad: { id },
+          label: padLabel(rec.sample, audio),
+          pad: { id, mute: rec.mute === true, solo: rec.solo === true },
         },
       ];
     }),
@@ -222,6 +225,26 @@ export default function StepSequencer(props: {
     refresh();
   });
   onCleanup(props.transport.onChange(refresh));
+
+  const anyPadSolo = createMemo(() => rows().some((r) => r.pad?.solo === true));
+
+  const togglePadMute = (pad: PadRef) => {
+    const tid = trackId();
+    if (tid === undefined || readOnly()) return;
+    run({
+      cmd: "update_pad",
+      args: { track: tid, pad: pad.id, mute: !pad.mute },
+    });
+  };
+
+  const togglePadSolo = (pad: PadRef) => {
+    const tid = trackId();
+    if (tid === undefined || readOnly()) return;
+    run({
+      cmd: "update_pad",
+      args: { track: tid, pad: pad.id, solo: !pad.solo },
+    });
+  };
 
   const patternSteps = createMemo(() =>
     Math.max(1, Math.floor((pattern()?.length_ticks ?? 0) / STEP_TICKS)),
@@ -829,6 +852,9 @@ export default function StepSequencer(props: {
                 classList={{
                   "drop-hover": dropRow() === row.key,
                   "pad-selected": row.pad !== null && row.pad.id === selPadId(),
+                  dimmed:
+                    row.pad !== null &&
+                    (row.pad.mute || (anyPadSolo() && !row.pad.solo)),
                 }}
                 data-testid={`step-row-${row.key}`}
                 style={{
@@ -875,29 +901,59 @@ export default function StepSequencer(props: {
                   }
                 >
                   {(pad) => (
-                    <button
-                      type="button"
-                      class="step-row-label pad-name"
-                      classList={{ selected: pad.id === selPadId() }}
-                      data-testid={`pad-name-${row.key}`}
-                      aria-pressed={pad.id === selPadId()}
-                      title={`Pad ${row.label}, MIDI note ${row.key} — click to hear it and edit its settings in the Instrument panel; drop a sample from the Browser here to change what it plays.`}
-                      onClick={() => {
-                        const tid = trackId();
-                        if (tid !== undefined) {
-                          setPadPick({ track: tid, pad: pad.id });
-                          // Hear the pad; a failed audition is never worth an error line.
-                          void props.transport
-                            .dispatch({
-                              cmd: "audition_note",
-                              args: { track: tid, key: row.key },
-                            })
-                            .catch(() => {});
-                        }
-                      }}
-                    >
-                      {row.label}
-                    </button>
+                    <div class="step-row-label pad-row-head">
+                      <button
+                        type="button"
+                        class="pad-name"
+                        classList={{ selected: pad.id === selPadId() }}
+                        data-testid={`pad-name-${row.key}`}
+                        aria-pressed={pad.id === selPadId()}
+                        title={`Pad ${row.label}, MIDI note ${row.key} — click to hear it and edit its settings in the Instrument panel; drop a sample from the Browser here to change what it plays.`}
+                        onClick={() => {
+                          const tid = trackId();
+                          if (tid !== undefined) {
+                            setPadPick({ track: tid, pad: pad.id });
+                            // Hear the pad; a failed audition is never worth an error line.
+                            void props.transport
+                              .dispatch({
+                                cmd: "audition_note",
+                                args: { track: tid, key: row.key },
+                              })
+                              .catch(() => {});
+                          }
+                        }}
+                      >
+                        {row.label}
+                      </button>
+                      <span class="pad-ms">
+                        <button
+                          type="button"
+                          class="ms-btn mute"
+                          classList={{ active: pad.mute }}
+                          data-testid={`pad-mute-${row.key}`}
+                          aria-label={`Mute ${row.label}`}
+                          aria-pressed={pad.mute}
+                          disabled={readOnly()}
+                          title={`Mute ${row.label} pad`}
+                          onClick={() => togglePadMute(pad)}
+                        >
+                          M
+                        </button>
+                        <button
+                          type="button"
+                          class="ms-btn solo"
+                          classList={{ active: pad.solo }}
+                          data-testid={`pad-solo-${row.key}`}
+                          aria-label={`Solo ${row.label}`}
+                          aria-pressed={pad.solo}
+                          disabled={readOnly()}
+                          title={`Solo ${row.label} pad — while any pad is soloed, only soloed pads on this kit play.`}
+                          onClick={() => togglePadSolo(pad)}
+                        >
+                          S
+                        </button>
+                      </span>
+                    </div>
                   )}
                 </Show>
                 <div class="step-cells">

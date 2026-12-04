@@ -240,6 +240,10 @@ interface PadView {
   choke: number;
   /** Pad mode; anything but `"gated"` mirrors as `"one_shot"`. */
   mode: "one_shot" | "gated";
+  /** Pad muted. */
+  mute: boolean;
+  /** Pad soloed. */
+  solo: boolean;
 }
 
 function parsePads(
@@ -272,7 +276,11 @@ function parsePads(
     const choke =
       typeof c === "number" && Number.isInteger(c) && c >= 0 && c <= 16 ? c : 0;
     const mode = v.mode === "gated" ? "gated" : "one_shot";
-    return [{ id, key, label: padLabel(v.sample, audio), values, choke, mode }];
+    const mute = v.mute === true;
+    const solo = v.solo === true;
+    return [
+      { id, key, label: padLabel(v.sample, audio), values, choke, mode, mute, solo },
+    ];
   });
 }
 
@@ -1846,8 +1854,13 @@ export default function InstrumentPanel(props: {
                   <button
                     type="button"
                     class="quick-pad-btn"
+                    classList={{
+                      dimmed:
+                        p.mute ||
+                        (pads().some((x) => x.solo) && !p.solo),
+                    }}
                     aria-pressed={p.id === padId()}
-                    title={`Select ${p.label} pad`}
+                    title={`Select ${p.label} pad${p.mute ? " (muted)" : ""}${p.solo ? " (soloed)" : ""}`}
                     onClick={() => {
                       const tid = trackId();
                       if (tid !== undefined) setPadPick({ track: tid, pad: p.id });
@@ -1872,6 +1885,50 @@ export default function InstrumentPanel(props: {
                   </For>
                 </select>
               </label>
+              <span class="pad-ms pad-strip-ms">
+                <button
+                  type="button"
+                  class="ms-btn mute"
+                  classList={{ active: pad()?.mute === true }}
+                  data-testid="pad-mute"
+                  aria-label={`Mute ${padName()}`}
+                  aria-pressed={pad()?.mute === true}
+                  disabled={readOnly() || pad() === null}
+                  title={`Mute ${padName()} pad`}
+                  onClick={() => {
+                    const p = pad();
+                    const tid = trackId();
+                    if (readOnly() || p === null || tid === undefined) return;
+                    runPad({
+                      cmd: "update_pad",
+                      args: { track: tid, pad: p.id, mute: !p.mute },
+                    });
+                  }}
+                >
+                  M
+                </button>
+                <button
+                  type="button"
+                  class="ms-btn solo"
+                  classList={{ active: pad()?.solo === true }}
+                  data-testid="pad-solo"
+                  aria-label={`Solo ${padName()}`}
+                  aria-pressed={pad()?.solo === true}
+                  disabled={readOnly() || pad() === null}
+                  title={`Solo ${padName()} pad — while any pad is soloed, only soloed pads on this kit play.`}
+                  onClick={() => {
+                    const p = pad();
+                    const tid = trackId();
+                    if (readOnly() || p === null || tid === undefined) return;
+                    runPad({
+                      cmd: "update_pad",
+                      args: { track: tid, pad: p.id, solo: !p.solo },
+                    });
+                  }}
+                >
+                  S
+                </button>
+              </span>
               <For each={params().filter((d) => PAD_SLIDERS.includes(d.name))}>
                 {(d) => (
                   <PadSlider

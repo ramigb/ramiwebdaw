@@ -108,6 +108,8 @@ fn list_param_descriptors_describes_update_pad_fields() {
             "release_ms",
             "choke",
             "mode",
+            "mute",
+            "solo",
         ]
     );
     let by = |n: &str| params.iter().find(|p| p["name"] == n).unwrap();
@@ -145,7 +147,7 @@ fn list_param_descriptors_describes_update_pad_fields() {
             pad: Some(pad_id),
         })
         .unwrap();
-    assert_eq!(v["params"].as_array().unwrap().len(), 13);
+    assert_eq!(v["params"].as_array().unwrap().len(), 15);
 
     let e = core
         .query(Query::ListParamDescriptors {

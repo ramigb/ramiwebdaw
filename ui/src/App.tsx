@@ -28,7 +28,13 @@ import {
   OCTAVE_UP_CODE,
   shiftOctave,
 } from "./keyboard";
-import { formatPosition, TICKS_PER_BAR, TICKS_PER_STEP } from "./position";
+import {
+  formatPosition,
+  formatTime,
+  TICKS_PER_BAR,
+  TICKS_PER_BEAT,
+  TICKS_PER_STEP,
+} from "./position";
 import AgentPanel from "./AgentPanel";
 import AgentStudioSession from "./AgentStudioSession";
 import "./agentStudio.css";
@@ -228,14 +234,144 @@ export default function App(props: { transport?: Transport }) {
     }
   };
 
-  // The playhead bar shows the position inside the loop region, or inside
-  // the first bar when no loop is set.
-  const playheadRange = () => loopRegion() ?? { start: 0, end: TICKS_PER_BAR };
+  // Position display mode ("bar" vs "time"): UI display preference only,
+  // persisted in localStorage like HINT_KEY, never touching the doc.
+  const POS_MODE_KEY = "rdaw.position.mode";
+  const [positionMode, setPositionMode] = createSignal<"bar" | "time">(
+    (() => {
+      try {
+        return localStorage.getItem(POS_MODE_KEY) === "time" ? "time" : "bar";
+      } catch {
+        return "bar";
+      }
+    })(),
+  );
+  const togglePositionMode = () => {
+    const next = positionMode() === "bar" ? "time" : "bar";
+    setPositionMode(next);
+    try {
+      localStorage.setItem(POS_MODE_KEY, next);
+    } catch {
+      // Storage unavailable — preference stays for this session.
+    }
+  };
+
+  const tempoBpm = () => context()?.project.tempo_bpm ?? 120;
+
+  // Song timeline extent for the music-player scrubber: covers every clip,
+  // loop end, and current playhead, with a 4-bar floor for empty projects.
+  const songTotalTicks = () => {
+    let maxEnd = 0;
+    const tracks = context()?.project.tracks ?? [];
+    for (const tr of tracks) {
+      const clips = (tr as { clips?: unknown }).clips;
+      if (!Array.isArray(clips)) continue;
+      for (const c of clips) {
+        const rec = c as { start?: unknown; len?: unknown } | null;
+        if (
+          rec &&
+          typeof rec.start === "number" &&
+          typeof rec.len === "number" &&
+          Number.isFinite(rec.start) &&
+          Number.isFinite(rec.len)
+        ) {
+          maxEnd = Math.max(maxEnd, rec.start + rec.len);
+        }
+      }
+    }
+    const loop = loopRegion();
+    if (loop && loop.end > maxEnd) maxEnd = loop.end;
+    if (playheadTicks() > maxEnd) maxEnd = playheadTicks();
+    const minLen = 4 * TICKS_PER_BAR;
+    if (maxEnd <= minLen) return minLen;
+    return Math.ceil(maxEnd / TICKS_PER_BAR) * TICKS_PER_BAR;
+  };
+
+  // Local gesture preview while dragging the transport scrubber; one
+  // `set_playhead` commits on release.
+  const [scrubTicks, setScrubTicks] = createSignal<number | null>(null);
+  const shownTicks = () => scrubTicks() ?? playheadTicks();
+  const seekTo = (ticks: number) => {
+    const clamped = Math.max(0, Math.round(ticks));
+    runTransport(
+      { cmd: "set_playhead", args: { ticks: clamped } },
+      "move the playhead",
+    );
+  };
+
+  const formatReadout = (ticks: number) =>
+    positionMode() === "bar"
+      ? formatPosition(ticks)
+      : formatTime(ticks, tempoBpm());
+
   const playheadPct = () => {
-    const { start, end } = playheadRange();
-    if (end <= start) return 0;
-    const pct = ((playheadTicks() - start) / (end - start)) * 100;
+    const end = songTotalTicks();
+    if (end <= 0) return 0;
+    const pct = (shownTicks() / end) * 100;
     return Math.min(100, Math.max(0, pct));
+  };
+
+  const loopRangePct = () => {
+    const loop = loopRegion();
+    const end = songTotalTicks();
+    if (!loop || loop.end <= loop.start || end <= 0) return null;
+    const left = Math.min(100, Math.max(0, (loop.start / end) * 100));
+    const right = Math.min(100, Math.max(left, (loop.end / end) * 100));
+    return { left, width: right - left };
+  };
+
+  const tickFromScrubber = (el: HTMLElement, clientX: number): number => {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
+    const frac = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    return Math.round(frac * songTotalTicks());
+  };
+
+  const onScrubPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const el = e.currentTarget as HTMLElement;
+    const initial = tickFromScrubber(el, e.clientX);
+    setScrubTicks(initial);
+    const move = (ev: PointerEvent) => {
+      setScrubTicks(tickFromScrubber(el, ev.clientX));
+    };
+    const finish = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", cancel);
+      const finalTicks = tickFromScrubber(el, ev.clientX);
+      setScrubTicks(null);
+      seekTo(finalTicks);
+    };
+    const cancel = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", cancel);
+      setScrubTicks(null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", cancel);
+  };
+
+  const onScrubKeyDown = (e: KeyboardEvent) => {
+    const step = e.shiftKey ? TICKS_PER_BAR : TICKS_PER_BEAT;
+    const cur = shownTicks();
+    const max = songTotalTicks();
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      seekTo(Math.max(0, cur - step));
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      seekTo(Math.min(max, cur + step));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      seekTo(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      seekTo(max);
+    }
   };
 
   // Tempo field: `draft` is the gesture preview while the user types; the
@@ -720,20 +856,70 @@ export default function App(props: { transport?: Transport }) {
         />
         <div class="transport-lcd">
           <div class="transport-lcd-top">
-            <span
-              class="position-readout"
-              data-testid="position"
-              title="Playhead position as bars.beats.sixteenths."
+            <button
+              type="button"
+              class="position-toggle"
+              data-testid="position-mode-toggle"
+              aria-label={
+                positionMode() === "bar"
+                  ? "Position in bars — click to switch to time"
+                  : "Position in time — click to switch to bars"
+              }
+              title={
+                positionMode() === "bar"
+                  ? "Playhead position (bars.beats.sixteenths) — click to switch to time (m:ss.d)."
+                  : "Playhead position (minutes:seconds.tenths) — click to switch to bars."
+              }
+              onClick={togglePositionMode}
             >
-              {formatPosition(playheadTicks())}
+              <span class="position-readout" data-testid="position">
+                {formatReadout(shownTicks())}
+              </span>
+              <span class="transport-unit" data-testid="position-unit">
+                {positionMode() === "bar" ? "BAR" : "TIME"}
+              </span>
+            </button>
+            <span
+              class="position-total"
+              data-testid="position-total"
+              title="Song timeline length."
+            >
+              {formatReadout(songTotalTicks())}
             </span>
-            <span class="transport-unit">BAR</span>
           </div>
           <div
             class="playhead-lane"
+            classList={{ scrubbing: scrubTicks() !== null }}
             data-testid="playhead-lane"
-            title="Playhead position across the loop region, or the first bar when no loop is set."
+            role="slider"
+            tabIndex={0}
+            aria-label="Seek timeline"
+            aria-valuemin={0}
+            aria-valuemax={songTotalTicks()}
+            aria-valuenow={shownTicks()}
+            aria-valuetext={formatReadout(shownTicks())}
+            title="Click or drag to scrub the timeline. Arrow keys step by beat (Shift + arrows by bar)."
+            onPointerDown={onScrubPointerDown}
+            onKeyDown={onScrubKeyDown}
           >
+            <div class="playhead-track">
+              <Show when={loopRangePct()}>
+                {(lr) => (
+                  <div
+                    class="playhead-loop"
+                    data-testid="scrubber-loop"
+                    style={{
+                      left: `${lr().left}%`,
+                      width: `${lr().width}%`,
+                    }}
+                  />
+                )}
+              </Show>
+              <div
+                class="playhead-fill"
+                style={{ width: `${playheadPct()}%` }}
+              />
+            </div>
             <div
               class="playhead-marker"
               data-testid="playhead"

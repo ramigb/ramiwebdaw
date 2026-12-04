@@ -178,6 +178,8 @@ fn busy_project() -> (Project, AudioBuffers) {
             release_ms: None,
             choke: None,
             mode: None,
+            mute: None,
+            solo: None,
         },
         user(),
     )
@@ -199,6 +201,8 @@ fn busy_project() -> (Project, AudioBuffers) {
             release_ms: Some(0.0),
             choke: None,
             mode: Some(PadMode::Gated),
+            mute: None,
+            solo: None,
         },
         user(),
     )

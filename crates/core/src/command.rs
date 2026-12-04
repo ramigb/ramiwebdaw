@@ -1590,48 +1590,51 @@ pub enum Command {
     ///
     /// Example: `{"cmd":"add_pad","args":{"track":"t3f9k1","key":50,"sample":"kit:rim","choke":2}}`
     AddPad {
-        /// Id of the kit-sampler track the pad goes on.
+        /// Kit-sampler track id.
         track: String,
-        /// MIDI note 0–127 that triggers the pad; must be free on the
-        /// kit.
+        /// Free MIDI note 0–127.
         key: u64,
-        /// Sample ref: `"kit:<name>"` for a starter-kit sample, or an
-        /// imported audio id from `import_audio`.
+        /// `"kit:<name>"` or imported audio id.
         sample: String,
-        /// Pad gain in dB, −60–12; default 0.
+        /// Gain dB, −60–12 (0).
         #[serde(default)]
         gain_db: Option<f64>,
-        /// Stereo pan, −1–1; default 0 (center).
+        /// Pan, −1–1 (0).
         #[serde(default)]
         pan: Option<f64>,
-        /// Pitch offset in semitones, −24–24; default 0.
+        /// Pitch semitones, −24–24 (0).
         #[serde(default)]
         pitch: Option<f64>,
-        /// Sample start fraction 0–1, must be < `end`; default 0.
+        /// Start 0–1 (< `end`, 0).
         #[serde(default)]
         start: Option<f64>,
-        /// Sample end fraction 0–1, must be > `start`; default 1.
+        /// End 0–1 (> `start`, 1).
         #[serde(default)]
         end: Option<f64>,
-        /// Attack time in ms, 0–5000; default 0.
+        /// Attack ms, 0–5000 (0).
         #[serde(default)]
         attack_ms: Option<f64>,
-        /// Decay time in ms, 0–5000; default 0.
+        /// Decay ms, 0–5000 (0).
         #[serde(default)]
         decay_ms: Option<f64>,
-        /// Sustain level 0–1; default 1.
+        /// Sustain 0–1 (1).
         #[serde(default)]
         sustain: Option<f64>,
-        /// Release time in ms, 0–10000; default 5.
+        /// Release ms, 0–10000 (5).
         #[serde(default)]
         release_ms: Option<f64>,
-        /// Choke group 0–16, 0 = none; default 0.
+        /// Choke group 0–16 (0 = none).
         #[serde(default)]
         choke: Option<u64>,
-        /// `"one_shot"` (default) plays to the end; `"gated"` stops at
-        /// note-off.
+        /// `"one_shot"` or `"gated"`.
         #[serde(default)]
         mode: Option<PadMode>,
+        /// Mute pad (false).
+        #[serde(default)]
+        mute: Option<bool>,
+        /// Solo pad (false).
+        #[serde(default)]
+        solo: Option<bool>,
     },
 
     /// Change fields of an existing pad on a kit-sampler track.
@@ -1641,8 +1644,8 @@ pub enum Command {
     /// id errors and lists the kit's pads with their keys and samples).
     /// Pass at least one of `key`, `sample`, `gain_db`, `pan`, `pitch`,
     /// `start`, `end`, `attack_ms`, `decay_ms`, `sustain`, `release_ms`,
-    /// `choke`, `mode` — a call with none errors and lists the field
-    /// names. Ranges and defaults are the same as `add_pad`. Moving
+    /// `choke`, `mode`, `mute`, `solo` — a call with none errors and lists
+    /// the field names. Ranges and defaults are the same as `add_pad`. Moving
     /// `key` onto a key another pad already uses errors and lists the
     /// used keys; `sample` takes the same refs as `add_pad` (a
     /// `"kit:<name>"` or an imported audio id) and an unknown one
@@ -1653,49 +1656,55 @@ pub enum Command {
     ///
     /// Example: `{"cmd":"update_pad","args":{"track":"t3f9k1","pad":"p8c2d0","pitch":-2,"choke":1}}`
     UpdatePad {
-        /// Id of the kit-sampler track that owns the pad.
+        /// Kit-sampler track id.
         track: String,
-        /// Id of the pad to change.
+        /// Pad id.
         pad: String,
-        /// New MIDI note 0–127; must be free on the kit.
+        /// Free MIDI note 0–127.
         #[serde(default)]
         key: Option<u64>,
-        /// New sample ref (`"kit:<name>"` or an imported audio id).
+        /// `"kit:<name>"` or imported audio id.
         #[serde(default)]
         sample: Option<String>,
-        /// New gain in dB, −60–12.
+        /// Gain dB, −60–12.
         #[serde(default)]
         gain_db: Option<f64>,
-        /// New stereo pan, −1–1.
+        /// Pan, −1–1.
         #[serde(default)]
         pan: Option<f64>,
-        /// New pitch offset in semitones, −24–24.
+        /// Pitch semitones, −24–24.
         #[serde(default)]
         pitch: Option<f64>,
-        /// New sample start fraction 0–1, < the effective `end`.
+        /// Start 0–1 (< effective `end`).
         #[serde(default)]
         start: Option<f64>,
-        /// New sample end fraction 0–1, > the effective `start`.
+        /// End 0–1 (> effective `start`).
         #[serde(default)]
         end: Option<f64>,
-        /// New attack time in ms, 0–5000.
+        /// Attack ms, 0–5000.
         #[serde(default)]
         attack_ms: Option<f64>,
-        /// New decay time in ms, 0–5000.
+        /// Decay ms, 0–5000.
         #[serde(default)]
         decay_ms: Option<f64>,
-        /// New sustain level 0–1.
+        /// Sustain 0–1.
         #[serde(default)]
         sustain: Option<f64>,
-        /// New release time in ms, 0–10000.
+        /// Release ms, 0–10000.
         #[serde(default)]
         release_ms: Option<f64>,
-        /// New choke group 0–16, 0 = none.
+        /// Choke group 0–16 (0 = none).
         #[serde(default)]
         choke: Option<u64>,
-        /// New mode: `"one_shot"` or `"gated"`.
+        /// `"one_shot"` or `"gated"`.
         #[serde(default)]
         mode: Option<PadMode>,
+        /// Mute pad.
+        #[serde(default)]
+        mute: Option<bool>,
+        /// Solo pad.
+        #[serde(default)]
+        solo: Option<bool>,
     },
 
     /// Remove a pad from a kit-sampler track.

@@ -326,6 +326,8 @@ fn instrument_commands_on_audio_track_list_instrument_tracks() {
             release_ms: None,
             choke: None,
             mode: None,
+            mute: None,
+            solo: None,
         },
         Command::CreatePattern {
             track: audio_id.clone(),

@@ -1063,62 +1063,67 @@ export type Command =
   | {
       args: {
         /**
-         * Attack time in ms, 0–5000; default 0.
+         * Attack ms, 0–5000 (0).
          */
         attack_ms?: number | null;
         /**
-         * Choke group 0–16, 0 = none; default 0.
+         * Choke group 0–16 (0 = none).
          */
         choke?: number | null;
         /**
-         * Decay time in ms, 0–5000; default 0.
+         * Decay ms, 0–5000 (0).
          */
         decay_ms?: number | null;
         /**
-         * Sample end fraction 0–1, must be > `start`; default 1.
+         * End 0–1 (> `start`, 1).
          */
         end?: number | null;
         /**
-         * Pad gain in dB, −60–12; default 0.
+         * Gain dB, −60–12 (0).
          */
         gain_db?: number | null;
         /**
-         * MIDI note 0–127 that triggers the pad; must be free on the
-         * kit.
+         * Free MIDI note 0–127.
          */
         key: number;
         /**
-         * `"one_shot"` (default) plays to the end; `"gated"` stops at
-         * note-off.
+         * `"one_shot"` or `"gated"`.
          */
         mode?: PadMode | null;
         /**
-         * Stereo pan, −1–1; default 0 (center).
+         * Mute pad (false).
+         */
+        mute?: boolean | null;
+        /**
+         * Pan, −1–1 (0).
          */
         pan?: number | null;
         /**
-         * Pitch offset in semitones, −24–24; default 0.
+         * Pitch semitones, −24–24 (0).
          */
         pitch?: number | null;
         /**
-         * Release time in ms, 0–10000; default 5.
+         * Release ms, 0–10000 (5).
          */
         release_ms?: number | null;
         /**
-         * Sample ref: `"kit:<name>"` for a starter-kit sample, or an
-         * imported audio id from `import_audio`.
+         * `"kit:<name>"` or imported audio id.
          */
         sample: string;
         /**
-         * Sample start fraction 0–1, must be < `end`; default 0.
+         * Solo pad (false).
+         */
+        solo?: boolean | null;
+        /**
+         * Start 0–1 (< `end`, 0).
          */
         start?: number | null;
         /**
-         * Sustain level 0–1; default 1.
+         * Sustain 0–1 (1).
          */
         sustain?: number | null;
         /**
-         * Id of the kit-sampler track the pad goes on.
+         * Kit-sampler track id.
          */
         track: string;
         [k: string]: unknown;
@@ -1129,63 +1134,71 @@ export type Command =
   | {
       args: {
         /**
-         * New attack time in ms, 0–5000.
+         * Attack ms, 0–5000.
          */
         attack_ms?: number | null;
         /**
-         * New choke group 0–16, 0 = none.
+         * Choke group 0–16 (0 = none).
          */
         choke?: number | null;
         /**
-         * New decay time in ms, 0–5000.
+         * Decay ms, 0–5000.
          */
         decay_ms?: number | null;
         /**
-         * New sample end fraction 0–1, > the effective `start`.
+         * End 0–1 (> effective `start`).
          */
         end?: number | null;
         /**
-         * New gain in dB, −60–12.
+         * Gain dB, −60–12.
          */
         gain_db?: number | null;
         /**
-         * New MIDI note 0–127; must be free on the kit.
+         * Free MIDI note 0–127.
          */
         key?: number | null;
         /**
-         * New mode: `"one_shot"` or `"gated"`.
+         * `"one_shot"` or `"gated"`.
          */
         mode?: PadMode | null;
         /**
-         * Id of the pad to change.
+         * Mute pad.
+         */
+        mute?: boolean | null;
+        /**
+         * Pad id.
          */
         pad: string;
         /**
-         * New stereo pan, −1–1.
+         * Pan, −1–1.
          */
         pan?: number | null;
         /**
-         * New pitch offset in semitones, −24–24.
+         * Pitch semitones, −24–24.
          */
         pitch?: number | null;
         /**
-         * New release time in ms, 0–10000.
+         * Release ms, 0–10000.
          */
         release_ms?: number | null;
         /**
-         * New sample ref (`"kit:<name>"` or an imported audio id).
+         * `"kit:<name>"` or imported audio id.
          */
         sample?: string | null;
         /**
-         * New sample start fraction 0–1, < the effective `end`.
+         * Solo pad.
+         */
+        solo?: boolean | null;
+        /**
+         * Start 0–1 (< effective `end`).
          */
         start?: number | null;
         /**
-         * New sustain level 0–1.
+         * Sustain 0–1.
          */
         sustain?: number | null;
         /**
-         * Id of the kit-sampler track that owns the pad.
+         * Kit-sampler track id.
          */
         track: string;
         [k: string]: unknown;

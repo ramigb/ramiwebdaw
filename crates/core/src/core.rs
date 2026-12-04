@@ -1699,6 +1699,8 @@ impl Core {
                 release_ms,
                 choke,
                 mode,
+                mute,
+                solo,
             } => self.add_pad(
                 &track,
                 PadArgs {
@@ -1715,6 +1717,8 @@ impl Core {
                     release_ms,
                     choke,
                     mode,
+                    mute,
+                    solo,
                 },
                 &origin,
             ),
@@ -1734,6 +1738,8 @@ impl Core {
                 release_ms,
                 choke,
                 mode,
+                mute,
+                solo,
             } => self.update_pad(
                 &track,
                 &pad,
@@ -1751,6 +1757,8 @@ impl Core {
                     release_ms,
                     choke,
                     mode,
+                    mute,
+                    solo,
                 },
                 &origin,
             ),
@@ -10855,6 +10863,8 @@ impl Core {
                 )?;
                 pm.insert("choke", args.choke.unwrap_or(0) as i64)?;
                 pm.insert("mode", args.mode.unwrap_or_default().as_str())?;
+                pm.insert("mute", args.mute.unwrap_or(false))?;
+                pm.insert("solo", args.solo.unwrap_or(false))?;
                 Ok(())
             },
         )?;
@@ -10877,7 +10887,7 @@ impl Core {
     ) -> Result<DispatchOk, CoreError> {
         if !args.any() {
             return Err(invalid_args(
-                "update_pad needs at least one field to change: key, sample, gain_db, pan, pitch, start, end, attack_ms, decay_ms, sustain, release_ms, choke, mode. Example: {\"track\":\"<track_id>\",\"pad\":\"<pad_id>\",\"pitch\":-2}",
+                "update_pad needs at least one field to change: key, sample, gain_db, pan, pitch, start, end, attack_ms, decay_ms, sustain, release_ms, choke, mode, mute, solo. Example: {\"track\":\"<track_id>\",\"pad\":\"<pad_id>\",\"pitch\":-2}",
             ));
         }
         let project = self.doc.materialize().project;
@@ -10959,6 +10969,12 @@ impl Core {
                 }
                 if let Some(m) = args.mode {
                     pm.insert("mode", m.as_str())?;
+                }
+                if let Some(v) = args.mute {
+                    pm.insert("mute", v)?;
+                }
+                if let Some(v) = args.solo {
+                    pm.insert("solo", v)?;
                 }
                 Ok(())
             },
@@ -14183,6 +14199,8 @@ fn pad_param_descriptors() -> Value {
         { "name": "release_ms", "kind": "float", "min": 0.0, "max": PAD_RELEASE_MAX_MS, "default": d.release_ms, "unit": "ms" },
         { "name": "choke", "kind": "int", "min": 0, "max": PAD_CHOKE_MAX, "default": d.choke },
         { "name": "mode", "kind": "enum", "values": modes, "default": d.mode.as_str() },
+        { "name": "mute", "kind": "bool", "default": d.mute },
+        { "name": "solo", "kind": "bool", "default": d.solo },
     ])
 }
 
@@ -14880,6 +14898,8 @@ struct PadArgs {
     release_ms: Option<f64>,
     choke: Option<u64>,
     mode: Option<PadMode>,
+    mute: Option<bool>,
+    solo: Option<bool>,
 }
 
 impl PadArgs {
@@ -14898,6 +14918,8 @@ impl PadArgs {
             || self.release_ms.is_some()
             || self.choke.is_some()
             || self.mode.is_some()
+            || self.mute.is_some()
+            || self.solo.is_some()
     }
 }
 
