@@ -5728,6 +5728,23 @@
         "type": "object"
       },
       {
+        "description": "Delete every agent chat message (`/clear`).\n\nThe agent then starts with a fresh context. Hidden from\n`list_history` like `add_chat_message`; `undo` does not bring the\nmessages back. Returns `{\"removed\":<count>}`.\n\nExample: `{\"cmd\":\"clear_chat\",\"args\":{}}`",
+        "properties": {
+          "args": {
+            "type": "object"
+          },
+          "cmd": {
+            "const": "clear_chat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Focus a UI view — the playlist, step sequencer, piano roll, or\nmixer.\n\n`view`: `\"playlist\"` | `\"steps\"` | `\"piano\"` | `\"mixer\"`; any\nother value errors and lists the four. `target`: the id of the\npattern or track the view shows (an unknown id errors and lists\nthe valid pattern and track ids); omit it to keep the current\ntarget, pass `null` to clear it. `range`: the visible tick\nrange `{start,end}` with `end` > `start` (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240); omit it to keep the current range,\npass `null` to clear it.\n\nRuntime view state only: never written to the document, never\nsynced to peers, NOT undoable and no history entry — safe to\ncall inside `begin_tx`…`end_tx` (it never joins the undo group).\nReturns `{\"view\":{view,target,range,selection}}` — the full\nview state (`selection` is set with `select`).\n\nExample: `{\"cmd\":\"show\",\"args\":{\"view\":\"steps\",\"target\":\"p3f9k1\"}}`",
         "properties": {
           "args": {

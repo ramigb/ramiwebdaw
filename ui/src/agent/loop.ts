@@ -31,6 +31,18 @@ export type AgentEvent =
   | { type: "tool"; id: string; name: string; args: unknown; chip: string }
   | { type: "tool_result"; id: string; ok: boolean; chip: string }
   | { type: "error"; message: string; statusCode?: number }
+  /**
+   * Token use, once per turn after the last step. `contextTokens` is the
+   * last request's input (what the model currently holds); the rest add
+   * up every request of the turn. Undefined when the provider sent none.
+   */
+  | {
+      type: "usage";
+      contextTokens?: number;
+      inputTokens?: number;
+      cachedTokens?: number;
+      outputTokens?: number;
+    }
   | { type: "done"; stopped: boolean };
 
 export interface RunTurnOptions {
@@ -223,6 +235,9 @@ export async function runTurn(
     messages,
     tools,
     abortSignal: signal,
+    // Anthropic: automatic prompt caching, so each step of a turn re-reads
+    // the tool list and history from cache. Other providers ignore it.
+    providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } },
     stopWhen: ({ steps }) => toolCallsSoFar(steps) >= maxToolCalls,
   });
   try {
@@ -259,6 +274,18 @@ export async function runTurn(
       // Closing is best-effort; the core reports a missing tx as an error
       // reply anyway, and there is nothing the UI can do about a dead
       // transport here.
+    }
+    try {
+      const [steps, total] = await Promise.all([result.steps, result.totalUsage]);
+      onEvent?.({
+        type: "usage",
+        contextTokens: steps.at(-1)?.usage.inputTokens,
+        inputTokens: total.inputTokens,
+        cachedTokens: total.inputTokenDetails?.cacheReadTokens,
+        outputTokens: total.outputTokens,
+      });
+    } catch {
+      // A failed or stopped stream has no usage to report.
     }
     onEvent?.({ type: "done", stopped });
   }

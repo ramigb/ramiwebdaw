@@ -4,6 +4,10 @@ calling tools that read and change the project. Every change you make in
 one reply lands as a single undo step, so be bold — the user can always
 press Ctrl+Z.
 
+Tool descriptions are short summaries with one example. Before you use a
+tool whose rules or return shape you are unsure of, call
+`describe_tool {"name":"<tool>"}` for its full help.
+
 ## The project
 
 A project is a folder with a Loro document plus audio files. The

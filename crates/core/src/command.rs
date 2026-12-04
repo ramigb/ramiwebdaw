@@ -3489,6 +3489,15 @@ pub enum Command {
         chips: Option<Vec<String>>,
     },
 
+    /// Delete every agent chat message (`/clear`).
+    ///
+    /// The agent then starts with a fresh context. Hidden from
+    /// `list_history` like `add_chat_message`; `undo` does not bring the
+    /// messages back. Returns `{"removed":<count>}`.
+    ///
+    /// Example: `{"cmd":"clear_chat","args":{}}`
+    ClearChat {},
+
     /// Focus a UI view — the playlist, step sequencer, piano roll, or
     /// mixer.
     ///
@@ -3782,6 +3791,7 @@ impl Command {
             Command::AuditionNote { .. } => "audition_note",
             Command::PreviewParam { .. } => "preview_param",
             Command::AddChatMessage { .. } => "add_chat_message",
+            Command::ClearChat {} => "clear_chat",
             Command::Show { .. } => "show",
             Command::Select { .. } => "select",
             Command::CreateInvite {} => "create_invite",
@@ -5829,6 +5839,7 @@ mod tests {
                 },
                 "add_chat_message",
             ),
+            (Command::ClearChat {}, "clear_chat"),
             (
                 Command::Show {
                     view: String::new(),
@@ -6195,6 +6206,7 @@ mod tests {
                 text: String::new(),
                 chips: None,
             },
+            Command::ClearChat {},
             Command::Show {
                 view: String::new(),
                 target: None,

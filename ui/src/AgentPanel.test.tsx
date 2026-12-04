@@ -344,3 +344,39 @@ describe("CLI agents (Claude Code / Codex on this computer)", () => {
   });
 });
 
+
+describe("context gauge and /clear", () => {
+  it("/clear empties the chat without sending anything to the model", async () => {
+    const { transport } = openPanel();
+    await transport.dispatch({ cmd: "add_chat_message", args: { role: "user", text: "make a beat" } } as never);
+    await transport.dispatch({ cmd: "add_chat_message", args: { role: "assistant", text: "Done." } } as never);
+    // Reopen so the panel reads the seeded chat.
+    cleanup();
+    const utils = render(() => (
+      <AgentPanel transport={transport} open={() => true} keyStore={new MemoryKeyStore()} />
+    ));
+    await waitFor(() => expect(utils.queryAllByTestId("agent-message")).toHaveLength(2));
+    const dispatch = vi.spyOn(transport, "dispatch");
+
+    const prompt = utils.getByTestId("agent-prompt") as HTMLTextAreaElement;
+    fireEvent.input(prompt, { target: { value: "/clear" } });
+    fireEvent.click(utils.getByTestId("agent-send"));
+
+    await waitFor(() => expect(utils.queryAllByTestId("agent-message")).toHaveLength(0));
+    const cmds = dispatch.mock.calls.map(([c]) => (c as unknown as WireCmd).cmd);
+    expect(cmds).toEqual(["clear_chat"]);
+    expect(prompt.value).toBe("");
+  });
+
+  it("shows an estimated context size and its breakdown", async () => {
+    const { getByTestId } = openPanel();
+    const toggle = getByTestId("agent-context-toggle");
+    expect(toggle.textContent).toMatch(/Context ~[\d.]+k tokens/);
+    fireEvent.click(toggle);
+    const details = getByTestId("agent-context-details").textContent ?? "";
+    expect(details).toContain("Instructions");
+    expect(details).toContain("Tools");
+    expect(details).toContain("Chat (0 messages)");
+    expect((getByTestId("agent-clear") as HTMLButtonElement).disabled).toBe(true);
+  });
+});

@@ -2050,6 +2050,7 @@ impl Core {
             Command::AddChatMessage { role, text, chips } => {
                 self.add_chat_message(&role, &text, chips.as_deref(), &origin)
             }
+            Command::ClearChat {} => self.clear_chat(&origin),
             Command::Show {
                 view,
                 target,
@@ -11856,6 +11857,24 @@ impl Core {
         })
     }
 
+    /// `clear_chat`: deletes every chat message in one `commit_chat`
+    /// (undo-excluded, hidden from `list_history`, like adding one).
+    fn clear_chat(&mut self, origin: &Origin) -> Result<DispatchOk, CoreError> {
+        let mut removed = 0;
+        self.doc.commit_chat(origin.clone(), "Clear chat", |root| {
+            let chat = root.ensure_mergeable_list(K_CHAT)?;
+            removed = chat.len();
+            if removed > 0 {
+                chat.delete(0, removed)?;
+            }
+            Ok(())
+        })?;
+        Ok(DispatchOk {
+            value: json!({ "removed": removed }),
+            changed: removed > 0,
+        })
+    }
+
     /// `set_audio_device`: stores the selected device id (null = system
     /// default) in runtime state. Validated against the injected device
     /// list; a non-null id while the list is empty is rejected (the
@@ -18993,6 +19012,28 @@ mod tests {
         let ctx = core.query(Query::GetContext { full: None }).unwrap();
         assert_eq!(ctx["can_redo"], json!(true));
         assert_eq!(ctx["project"]["tempo_bpm"], json!(DEFAULT_TEMPO));
+    }
+
+    /// `clear_chat` empties the chat, stays out of undo and history.
+    #[test]
+    fn clear_chat_empties_chat_outside_undo() {
+        let mut core = Core::new();
+        add_chat(&mut core, "user", "make a beat", None);
+        add_chat(&mut core, "assistant", "done", None);
+        let before = dispatch(&mut core, Command::ListHistory { limit: None })
+            .unwrap()
+            .value;
+        let r = dispatch(&mut core, Command::ClearChat {}).unwrap();
+        assert_eq!(r.value, json!({ "removed": 2 }));
+        let chat = core.query(Query::GetChat { limit: None }).unwrap();
+        assert_eq!(chat["messages"], json!([]));
+        let after = dispatch(&mut core, Command::ListHistory { limit: None })
+            .unwrap()
+            .value;
+        assert_eq!(after, before);
+        let again = dispatch(&mut core, Command::ClearChat {}).unwrap();
+        assert_eq!(again.value, json!({ "removed": 0 }));
+        assert!(!again.changed);
     }
 
     fn add_chat(core: &mut Core, role: &str, text: &str, chips: Option<Vec<String>>) -> DispatchOk {

@@ -146,6 +146,7 @@ const CMD_ACTION: Record<string, string> = {
   show: "switch the view",
   select: "update the selection",
   add_chat_message: "save the message",
+  clear_chat: "clear the chat",
   make_slot_unique: "make the slot unique",
   dice: "roll the dice",
   fill_from_curve: "fill from the energy curve",

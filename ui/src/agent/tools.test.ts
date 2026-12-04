@@ -13,6 +13,7 @@ import { chipText } from "./chips";
 import {
   buildTools,
   isToolError,
+  modelToolDefs,
   type ToolHooks,
   type ToolsJson,
 } from "./tools";
@@ -138,6 +139,7 @@ describe("buildTools", () => {
             "new_project",
             "open_project",
             "add_chat_message",
+            "clear_chat",
             // Settings-page switch: the MCP bearer token must never
             // reach an LLM provider.
             "get_mcp_server",
@@ -155,6 +157,7 @@ describe("buildTools", () => {
       "new_project",
       "open_project",
       "add_chat_message",
+      "clear_chat",
       "get_mcp_server",
       "set_mcp_server",
       "allow_plugin",
@@ -384,5 +387,32 @@ describe("listen", () => {
     }
     expect(callChip).toBe("Rendering audio snippet (mix)");
     expect(resultChip).toBe("Listened to mix (4.0s)");
+  });
+});
+
+describe("modelToolDefs (what the model is sent)", () => {
+  const slim = modelToolDefs(realToolsJson);
+  const refsIn = (v: unknown, out: string[] = []): string[] => {
+    if (typeof v === "object" && v !== null) {
+      const r = (v as { $ref?: unknown }).$ref;
+      if (typeof r === "string") out.push(r.replace("#/$defs/", ""));
+      Object.values(v).forEach((x) => refsIn(x, out));
+    }
+    return out;
+  };
+
+  it("keeps a summary + example, every $ref resolvable, hidden tools out", () => {
+    expect(slim.some((d) => d.name === "clear_chat")).toBe(false);
+    expect(slim.some((d) => d.name === "describe_tool")).toBe(true);
+    for (const d of slim) {
+      expect(d.description, d.name).toContain("Example:");
+      const defs = (d.input_schema as { $defs?: Record<string, unknown> }).$defs ?? {};
+      for (const r of refsIn(d.input_schema)) expect(defs[r], `${d.name}: ${r}`).toBeDefined();
+    }
+  });
+
+  it("is far smaller than the full tools.json", () => {
+    const full = JSON.stringify(realToolsJson.tools).length;
+    expect(JSON.stringify(slim).length).toBeLessThan(full / 3);
   });
 });
